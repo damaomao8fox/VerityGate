@@ -142,6 +142,32 @@ async function compare() {
    </div>
    <p v-if="!selectedRows.length" class="v2-muted">尚未记录用例结果。</p>
   </section>
+  <details class="v2-panel" aria-label="本轮固定执行计划">
+   <summary>执行计划与策略（{{run.execution_plans?.length||0}}）</summary>
+   <p class="v2-muted">计划只表示本轮固定的目标和策略，不证明动作发生。原隔离浏览器的原生提交守卫仍有效，业主独立通道未核验时不可运行。</p>
+   <p v-if="!run.execution_plans?.length" class="v2-muted">历史版本未采集独立执行计划。</p>
+   <article v-for="plan in run.execution_plans||[]" :key="plan.plan_digest" class="v2-subpanel">
+    <strong>{{casesById.get(plan.case_id)?.title||plan.case_id}} · v{{plan.case_version}}</strong>
+    <p class="v2-muted v2-wrap">{{plan.lane}} · {{plan.trigger_kind}} · {{plan.readiness}}</p>
+    <p v-if="plan.block_reason" class="v2-muted v2-wrap">{{plan.block_reason}}</p>
+    <small class="v2-wrap">策略 {{short(plan.policy_digest)}} · 目标 {{short(plan.target_digest)}}</small>
+   </article>
+  </details>
+  <details class="v2-panel" aria-label="独立预期审计账本">
+   <summary>独立预期审计账本（{{run.verdict_ledger?.entries.length||0}}）</summary>
+   <p class="v2-muted">分别显示动作执行、断言和证据核验；缺失不算通过，复核不会改写保存的历史结论。</p>
+   <p v-if="!run.verdict_ledger" class="v2-muted">尚未读取审计账本。</p>
+   <template v-else>
+    <p class="v2-muted">{{run.verdict_ledger.status}}</p>
+    <article v-for="(entry,i) in run.verdict_ledger.entries.slice(0,50)" :key="entry.case_id+':'+entry.assertion_id+':'+i" class="v2-subpanel">
+     <strong>{{casesById.get(entry.case_id)?.title||entry.case_id}} · {{entry.assertion_id}}</strong>
+     <p class="v2-wrap">动作 {{entry.execution_status}} · 断言 {{entry.assertion_status}} · 证据 {{entry.evidence_status}}</p>
+     <small class="v2-muted v2-wrap">{{entry.reason_code}}</small>
+    </article>
+    <p v-if="run.verdict_ledger.entries.length>50" class="v2-muted">这里预览前 50 条；完整详情保留在本轮只读报告数据。</p>
+    <ul v-if="run.verdict_ledger.limitations?.length"><li v-for="item in run.verdict_ledger.limitations" :key="item">{{item}}</li></ul>
+   </template>
+  </details>
   <section class="v2-panel" aria-label="原始验收证据">
    <h3>断言与原始证据</h3>
    <p v-if="!observations.length" class="v2-muted">尚无实际观察。不会把待执行或缺失证据标为通过。</p>

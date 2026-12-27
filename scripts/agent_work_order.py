@@ -9,11 +9,13 @@ give the worker the control file or its directory.
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import tempfile
 from urllib.parse import urlsplit
@@ -60,7 +62,14 @@ def _read_json(path,limit=24000):
 def _write_new(path,value):
     # Exclusive creation: no overwrite or symlink following.
     raw=(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
-    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    if os.name=="nt":
+        from scripts import windows_private_acl
+        try:fd=windows_private_acl.create_file(path)
+        except windows_private_acl.PrivateAclError:
+            raise WorkOrderError("Windows private file ACL creation or verification failed; no control written.") from None
+    elif os.name=="posix":
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    else:raise WorkOrderError("Private control storage unsupported on this platform.")
     with os.fdopen(fd,"wb") as f:f.write(raw)
 
 
@@ -70,6 +79,12 @@ def _private_dir(path):
     if os.name=="posix":
         s=p.stat()
         _require(s.st_uid==os.getuid() and s.st_mode&0o077==0,"Control directory must be owner-only (0700).")
+    elif os.name=="nt":
+        from scripts import windows_private_acl
+        try:windows_private_acl.verify_private(p,directory=True)
+        except windows_private_acl.PrivateAclError:
+            raise WorkOrderError("Control directory requires a protected private Windows ACL.") from None
+    else:raise WorkOrderError("Private control storage unsupported on this platform.")
     return p
 
 
@@ -79,14 +94,39 @@ def _control(path):
     if os.name=="posix":
         s=p.stat()
         _require(s.st_uid==os.getuid() and s.st_mode&0o077==0 and stat.S_ISREG(s.st_mode),"Submit control must be owner-only (0600).")
+    elif os.name=="nt":
+        from scripts import windows_private_acl
+        try:windows_private_acl.verify_private(p,directory=False)
+        except windows_private_acl.PrivateAclError:
+            raise WorkOrderError("Submit control requires a protected private Windows ACL.") from None
     value=_read_json(p)
-    _require(set(value)=={"base_url","job_id","project_id","lease_capability"},
-             "Unexpected submit control structure.")
+    old_fields={"base_url","job_id","project_id","lease_capability"}
+    new_fields=old_fields|{"attempt_id","input_digest","dispatch_digest","recovery_capability"}
+    _require(set(value) in (old_fields,new_fields),"Unexpected submit control structure.")
+    if set(value)==new_fields:
+        _require(value["attempt_id"]=="attempt_"+value["job_id"] and
+                 all(type(value[k]) is str and DIGEST.fullmatch(value[k]) for k in ("input_digest","dispatch_digest"))
+                 and type(value["recovery_capability"]) is str and TOKEN.fullmatch(value["recovery_capability"]),
+                 "Invalid private recovery binding.")
     _require(type(value["job_id"]) is str and ID.fullmatch(value["job_id"]),"Invalid work order ID.")
     _require(type(value["lease_capability"]) is str and TOKEN.fullmatch(value["lease_capability"]),"Invalid lease.")
     _require(type(value["project_id"]) is str and bool(value["project_id"]),"Invalid project scope.")
     _base_url(value["base_url"])
     return p,value
+
+
+def _create_private_dir(path=None):
+    if os.name=="nt":
+        from scripts import windows_private_acl
+        directory=Path(path) if path else Path(tempfile.gettempdir())/("shipready-agent-"+secrets.token_hex(16))
+        try:return windows_private_acl.create_directory(directory)
+        except windows_private_acl.PrivateAclError:
+            raise WorkOrderError("Windows private directory ACL creation or verification failed.") from None
+    if os.name!="posix":raise WorkOrderError("Private control storage unsupported on this platform.")
+    if path:
+        directory=Path(path);directory.mkdir(mode=0o700,parents=False,exist_ok=False)
+    else:directory=Path(tempfile.mkdtemp(prefix="shipready-agent-"))
+    return _private_dir(directory)
 
 
 def _base_url(value):
@@ -162,8 +202,16 @@ def prepare_work_order(client,base_url,request,outdir):
         _require(claimed.get("wire_digest")==preview.get("wire_digest"),"Claimed payload no longer matches preview.")
         # Persist the submit lease only in owner-only control. The external
         # payload is created separately and contains exactly three fields.
-        _write_new(p/"submit_control.json",{"base_url":base_url,"job_id":job,
-                  "project_id":req["project_id"],"lease_capability":lease})
+        control={"base_url":base_url,"job_id":job,"project_id":req["project_id"],"lease_capability":lease}
+        if "recovery_capability" in claimed:
+            recovery=claimed["recovery_capability"]
+            _require(type(recovery) is str and TOKEN.fullmatch(recovery) and
+                     claimed.get("attempt_id")=="attempt_"+job and
+                     claimed.get("input_digest")==preview.get("preview_digest"),
+                     "Invalid private recovery binding.")
+            control.update(recovery_capability=recovery,attempt_id=claimed["attempt_id"],
+                           input_digest=claimed["input_digest"],dispatch_digest=claimed["wire_digest"])
+        _write_new(p/"submit_control.json",control)
         _write_new(p/"task_payload.json",payload)
         return {"job_id":job,"status":"claimed","external_payload":True}
     except Exception:
@@ -181,11 +229,11 @@ def prepare_work_order(client,base_url,request,outdir):
 def _forget_if_terminal(client,p,job):
     try:row=_call(client,"GET",BASE+"/jobs/"+job)
     except WorkOrderError:return None
-    if row.get("status") in TERMINAL:p.unlink(missing_ok=True)
+    if row.get("status") in TERMINAL and not row.get("recovery_available"):p.unlink(missing_ok=True)
     return row
 
 
-def submit_work_order(client,control_path,control,output,worker_model):
+def submit_work_order(client,control_path,control,output,worker_model,observed=False):
     _require(worker_model==MODEL,"Explicit actual worker declaration must be gpt-6.2-sol.")
     _require(type(output) is dict,"Worker answer must be a strict JSON object.")
     job=control["job_id"];p=Path(control_path)
@@ -195,7 +243,7 @@ def submit_work_order(client,control_path,control,output,worker_model):
     try:
         result=_call(client,"POST",BASE+"/jobs/"+job+"/submit",
                      {"lease_capability":control["lease_capability"],"worker_model":worker_model,
-                      "project_id":control["project_id"],"output":output})
+                      "project_id":control["project_id"],"output":output,**_operator_witness(control,output,observed)})
     except WorkOrderError:
         # Network failure can be ambiguous. Never resubmit automatically;
         # only inspect terminal status and forget a consumed lease.
@@ -203,6 +251,55 @@ def submit_work_order(client,control_path,control,output,worker_model):
         raise
     if result.get("status") in TERMINAL:p.unlink(missing_ok=True)
     return {"job_id":job,"status":result.get("status"),"worker_submission_received":result.get("worker_submission_received")}
+
+
+def _response_digest(output):
+    encoded=json.dumps(output,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode("utf-8")
+    _require(len(encoded)<=16000,"Worker answer exceeds permitted size.")
+    return sha256(encoded).hexdigest()
+
+
+def _recovery_binding(control,output):
+    _require("recovery_capability" in control,"This legacy work order cannot prove a recovery binding.")
+    return { "project_id":control["project_id"],"input_digest":control["input_digest"],
+             "dispatch_digest":control["dispatch_digest"],"response_digest":_response_digest(output) }
+
+
+def _operator_witness(control,output,observed):
+    if not observed:return {}
+    binding=_recovery_binding(control,output)
+    return {"execution_witness":{"kind":"trusted_operator_observed","attempt_id":control["attempt_id"],
+                                 "dispatch_digest":binding["dispatch_digest"],"response_digest":binding["response_digest"]}}
+
+
+def seal_work_order(client,control_path,control,output,observed=False):
+    job=control["job_id"];p=Path(control_path)
+    row=_forget_if_terminal(client,p,job)
+    _require(row and row.get("status")=="claimed" and row.get("project_id")==control["project_id"],
+             "Original claim is no longer active.")
+    result=_call(client,"POST",BASE+"/jobs/"+job+"/seal",
+                 {**_recovery_binding(control,output),"lease_capability":control["lease_capability"],
+                  **_operator_witness(control,output,observed)})
+    return {"job_id":job,"status":result["status"],"sealed":True,"model_called":False}
+
+
+def recover_work_order(client,control_path,control,output,worker_model,observed=False):
+    _require(worker_model==MODEL,"Explicit worker declaration required.")
+    binding=_recovery_binding(control,output)
+    job=control["job_id"];p=Path(control_path)
+    row=_forget_if_terminal(client,p,job)
+    _require(row and row.get("status")=="blocked" and row.get("recovery_available") and row.get("project_id")==control["project_id"],
+             "The original interrupted order has no valid, unconsumed sealed reply.")
+    try:
+        result=_call(client,"POST",BASE+"/jobs/"+job+"/recover",
+                     {**binding,"recovery_capability":control["recovery_capability"],"worker_model":worker_model,
+                      "output":output,**_operator_witness(control,output,observed)},want=202)
+    except WorkOrderError:
+        _forget_if_terminal(client,p,job)
+        raise
+    p.unlink(missing_ok=True)
+    return {"job_id":result.get("job_id"),"recovery_of":result.get("recovery_of"),
+            "status":result.get("status"),"new_model_called":False}
 
 
 def decline_work_order(client,control_path,control,reason_code):
@@ -234,6 +331,16 @@ def main():
     send.add_argument("--directory",type=Path,required=True)
     send.add_argument("--output",type=Path,required=True)
     send.add_argument("--worker-model",choices=[MODEL],required=True)
+    seal=sub.add_parser("seal",help="seal canonical worker reply digest only (before network interruption)")
+    seal.add_argument("--directory",type=Path,required=True)
+    seal.add_argument("--output",type=Path,required=True)
+    seal.add_argument("--observed-worker",action="store_true",help="operator declares external execution was personally observed")
+    recover=sub.add_parser("recover",help="one re-submission of exact sealed original reply after restart, no new inference")
+    recover.add_argument("--directory",type=Path,required=True)
+    recover.add_argument("--output",type=Path,required=True)
+    recover.add_argument("--worker-model",choices=[MODEL],required=True)
+    recover.add_argument("--observed-worker",action="store_true")
+    send.add_argument("--observed-worker",action="store_true")
     decline=sub.add_parser("decline",help="end one lease with an operator-observed failure, no model answer")
     decline.add_argument("--directory",type=Path,required=True)
     decline.add_argument("--reason-code",choices=WORKER_FAILURES,required=True)
@@ -244,10 +351,7 @@ def main():
         if args.command=="prepare":
             req=_read_json(args.request)
             base_url=_base_url(args.base_url)
-            if args.directory:
-                args.directory.mkdir(mode=0o700,parents=False,exist_ok=False)
-                directory=args.directory
-            else:directory=Path(tempfile.mkdtemp(prefix="shipready-agent-"))
+            directory=_create_private_dir(args.directory)
             with _client(base_url) as client:
                 result=prepare_work_order(client,base_url,req,directory)
             print(json.dumps({**result,"private_directory":str(directory.resolve())},ensure_ascii=False))
@@ -258,7 +362,11 @@ def main():
             with _client(control["base_url"]) as client:
                 if args.command=="submit":
                     output=_read_json(args.output,16000)
-                    result=submit_work_order(client,path,control,output,args.worker_model)
+                    result=submit_work_order(client,path,control,output,args.worker_model,observed=args.observed_worker)
+                elif args.command=="seal":
+                    result=seal_work_order(client,path,control,_read_json(args.output,16000),args.observed_worker)
+                elif args.command=="recover":
+                    result=recover_work_order(client,path,control,_read_json(args.output,16000),args.worker_model,args.observed_worker)
                 elif args.command=="decline":
                     result=decline_work_order(client,path,control,args.reason_code)
                 else:

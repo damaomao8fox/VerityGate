@@ -19,7 +19,7 @@ from .v2_common import connect, error, new_id, utc_now
 router = APIRouter()
 _ID = re.compile(r"req_[0-9a-f]{32}\Z")
 _REF = re.compile(r"(req_[0-9a-f]{32})@([1-9][0-9]{0,2})\Z")
-_FIELDS = {"revision", "title", "source", "expected", "scope", "conflicts", "unknowns"}
+_FIELDS = {"revision", "title", "source", "expected", "scope", "conflicts", "unknowns", "oracle_contract"}
 _MAX_REQUIREMENTS = 300
 _MAX_VERSIONS = 100
 _MAX_JSON_BYTES = 128 * 1024
@@ -94,7 +94,10 @@ def _notes(value: Any, field: str) -> list[str]:
 def _definition(payload: Any) -> dict:
     _check(isinstance(payload, dict) and not set(payload) - _FIELDS, "需求包含未知字段。")
     _canonical(payload)
+    from .oracle_manifest import normalize_contract
+    contract = normalize_contract(payload.get("oracle_contract"))
     return {
+        **({"oracle_contract":contract} if contract is not None else {}),
         "revision": _text(payload.get("revision"), "revision", 128),
         "title": _text(payload.get("title"), "title", 200),
         "source": _source(payload.get("source")),
@@ -275,12 +278,12 @@ def revise_requirement(project_id: str, requirement_id: str, payload: dict) -> d
             error(409,"STALE_REQUIREMENT","需求已有更新版本，请刷新后再修改。","base_requirement_version")
         if base >= _MAX_VERSIONS:
             error(409,"REQUIREMENT_VERSION_LIMIT","需求达到版本上限。")
-        definition = _definition({**{k:old[k] for k in _FIELDS}, **{k:v for k,v in payload.items() if k in _FIELDS}})
+        definition = _definition({**{k:old[k] for k in _FIELDS if k in old}, **{k:v for k,v in payload.items() if k in _FIELDS}})
         return _insert(conn,project_id,requirement_id,base+1,definition)
 
 
 def review_requirement(project_id: str, requirement_id: str, payload: dict, state: str) -> dict:
-    _check(isinstance(payload,dict) and set(payload)=={"requirement_version"},
+    _check(isinstance(payload,dict) and "requirement_version" in payload and not set(payload)-{"requirement_version","approver_ref"},
            "必须明确确认或停用的需求版本。","requirement_version")
     version = _version(payload["requirement_version"])
     with _db() as conn, conn:
@@ -289,7 +292,12 @@ def review_requirement(project_id: str, requirement_id: str, payload: dict, stat
         current = item["review_state"]
         if current == state:
             return item
+        from .oracle_manifest import append_review_receipt, validate_contract_approval, approver_alias
+        reviewer = payload.get("approver_ref")
+        if item.get("oracle_contract"):
+            approver_alias(reviewer)
         if state == "approved":
+            validate_contract_approval(item,reviewer)
             if current == "retired":
                 error(409,"REQUIREMENT_RETIRED","已停用需求不可重新批准，请派生新版本。")
             if not item["expected"] or not item["scope"] or item["unknowns"] or item["conflicts"]:
@@ -304,9 +312,11 @@ def review_requirement(project_id: str, requirement_id: str, payload: dict, stat
                 error(409,"REQUIREMENT_NOT_APPROVED","仅已批准需求可停用；草稿不进入覆盖分母。")
         else:
             raise ValueError("Unsupported review transition")
+        recorded_at=utc_now()
+        append_review_receipt(conn,item,reviewer,state,recorded_at)
         conn.execute("""UPDATE v2_knowledge_requirements SET review_state=?,reviewed_at=?
             WHERE project_id=? AND requirement_id=? AND requirement_version=?""",
-            (state,utc_now(),project_id,requirement_id,version))
+            (state,recorded_at,project_id,requirement_id,version))
         return _view(_load(conn,project_id,requirement_id,version))
 
 
@@ -442,7 +452,7 @@ def coverage(project_id: str, revision: str, run_id: str | None = None) -> dict:
     """Current business-rule inventory and actual evidence for an exact run."""
     from .v2_cases import list_cases
     from .v2_runs import get_run
-    _project(project_id,revision)
+    project = _project(project_id,revision)
     selection="NO_RUN_SELECTED"
     run=None
     if run_id is not None:
@@ -489,7 +499,17 @@ def coverage(project_id: str, revision: str, run_id: str | None = None) -> dict:
             "expected":requirement["expected"],"status":status,"reason":reason,"mapped_cases":mapped})
     counts={"approved_total":len(rows),"mapped_total":sum(bool(row["mapped_cases"]) for row in rows)}
     counts.update({status:sum(row["status"]==status for row in rows) for status in ("PASS","FAIL","NOT_TESTED","UNKNOWN")})
-    return {"project_id":project_id,"revision":revision,"run_id":run_id,"run_selection":selection,
+    from .verdict_ledger import coverage_progression, project_ledger, _valid_scope
+    from .oracle_manifest import freeze_run_oracles
+    if selection=="NO_RUN_SELECTED":
+        progression=coverage_progression(freeze_run_oracles(project,[]),mode="CURRENT_INVENTORY_PREVIEW")
+    elif selection=="EXPLICIT_RUN":
+        frozen=_valid_scope(run)
+        progression=coverage_progression(frozen,run.get("verdict_ledger") or project_ledger(run),
+            mode="FROZEN_RUN" if frozen else "LEGACY_UNCOLLECTED")
+    else:
+        progression=coverage_progression(None,mode="RUN_REVISION_MISMATCH")
+    return {"project_id":project_id,"revision":revision,"run_id":run_id,"run_selection":selection,"progression":progression,
             "run_revision":run["revision"] if run is not None else None,"run_status":run["status"] if run is not None else None,
             "counts":counts,"rows":rows,"limitations":[
                 "分母仅为所选项目版本已人工批准的显式业务规则，未登记需求不在分母。",
@@ -548,3 +568,24 @@ def paragraph_route(project_id:str,payload:dict=Body(...)) -> dict:
 @router.get("/knowledge/projects/{project_id}/coverage")
 def coverage_route(project_id:str,revision:str,run_id:str|None=None) -> dict:
     return coverage(project_id,revision,run_id)
+
+
+
+@router.post("/knowledge/projects/{project_id}/verdict-ledger/review",status_code=201)
+def verdict_review_route(project_id:str,payload:dict=Body(...)):
+    from .verdict_ledger import append_review
+    _check(isinstance(payload,dict) and set(payload)=={"revision","run_id","approver_ref"} and
+           all(isinstance(payload[k],str) and 0<len(payload[k])<=128 for k in payload),
+           "仅接受项目版本、运行标识及人工审批者别名，不接受调用者提交裁决。")
+    return append_review(project_id,payload["revision"],payload["run_id"],payload["approver_ref"])
+
+
+@router.get("/knowledge/projects/{project_id}/verdict-ledger/reviews")
+def verdict_review_history_route(project_id:str,revision:str,run_id:str):
+    from .verdict_ledger import list_reviews
+    return list_reviews(project_id,revision,run_id)
+
+@router.get("/knowledge/projects/{project_id}/verdict-ledger/reviews/{record_id}")
+def verdict_review_detail_route(project_id:str,record_id:str,revision:str,run_id:str):
+    from .verdict_ledger import review_detail
+    return review_detail(project_id,revision,run_id,record_id)

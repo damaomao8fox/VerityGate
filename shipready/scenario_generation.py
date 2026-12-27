@@ -411,6 +411,12 @@ def compile_rule(rule, project, api_rows):
     if (rule.get("review_state") != "approved" or rule.get("project_id") != project["project_id"] or
             rule.get("revision") != project["revision"] or rule.get("unknowns") or rule.get("conflicts")):
         return [], []
+    contract=rule.get("oracle_contract")
+    if contract:
+        from .oracle_manifest import CASE_COMPARATOR
+        if contract.get("comparator_id")!=CASE_COMPARATOR or set(contract.get("required_evidence",[]))-{"functional_assertion","client_trigger"}:
+            return [], [{"title":display_text(rule.get("title")),"category":"REPEAT_SUBMISSION",
+                "reason":"已批准独立写入/回读不变量仍缺核验的隔离执行及独立证据通道；不生成普通通过/失败断言。"}]
     try:
         plans = _oracle(rule.get("expected"))
     except TemplateError as exc:

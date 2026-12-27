@@ -350,6 +350,12 @@ def build_project_profile(metadata: dict[str, Any], reader: Callable[[str], byte
         "project_id": metadata["project_id"], "revision": metadata["revision"],
         "content_digest": metadata["content_digest"], "mode": metadata["mode"],
         "can_run": metadata["can_run"], "source_binding": metadata["source_binding"], "status": status,
+        "execution_capabilities": {
+            "strict_lane":"STRICT_SANDBOX","native_forms":"BLOCKED","credential_sessions":"BLOCKED",
+            "isolated_api_lane":"APPROVED_API_REPLAY","owner_lane":"OWNER_TARGET",
+            "owner_lane_status":"BLOCKED","owner_reason":"OWNER_ISOLATION_AND_INDEPENDENT_EXECUTOR_UNVERIFIED",
+            "trigger_hints_only":True,
+        },
         "stacks": stacks, "layers": layers,
         "structure": {"wrapper": wrapper.removesuffix("/") or None, "directories": root_rows,
                       "layout": "frontend_backend" if len(layers) == 2 else layers[0] if len(layers) == 1 else "unknown"},

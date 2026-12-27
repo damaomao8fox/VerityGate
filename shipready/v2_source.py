@@ -150,6 +150,10 @@ def _contexts(run_id: str):
     cases = []
     case_unknowns = []
     known: set[str] = set()
+    pins=defaultdict(list)
+    for planned in run.get("planned_cases",[]):
+        if isinstance(planned,dict) and isinstance(_case_id(planned),str):
+            pins[_case_id(planned)].append(planned)
     # Retest suggestions stay attached to the approved immutable versions planned
     # in this run. Never substitute a later draft/new rule or a different project.
     for row in run.get("planned_cases", []) + run.get("cases", []):
@@ -164,10 +168,13 @@ def _contexts(run_id: str):
             continue
         try:
             case = v2_cases.get_case(ident, version)
-            if case.get("project_id") == pid and case.get("case_version") == version:
+            plans=pins[ident]
+            if (case.get("project_id")==pid and case.get("case_version")==version and len(plans)==1 and
+                    plans[0].get("case_version")==version and isinstance(plans[0].get("rule_digest"),str) and
+                    plans[0].get("rule_digest")==case.get("rule_digest")):
                 cases.append(case)
             else:
-                case_unknowns.append("用例版本与运行项目不符，未自动推荐：" + ident)
+                case_unknowns.append("用例版本、规则摘要或运行项目未唯一绑定，未自动推荐：" + ident)
         except HTTPException:
             case_unknowns.append("运行固定用例版本已不可读取，需人工复核：" + ident)
     try:
@@ -189,7 +196,15 @@ def _contexts(run_id: str):
             unknowns.append("父版本不可用，无法核实实际符号差异。")
     changes, change_unknowns = actual_changes(index, old_index, difference)
     unknowns.extend(change_unknowns)
-    candidates = rank_candidates(index, run, cases, changes, valid_evidence,
+    anchors=[]
+    if failure_keys and index.source_binding!="mismatch" and any(
+        isinstance(obs,dict) and obs.get("kind") in {"repeated_submission","row_count","api_field","api_status"} and
+        (obs.get("case_id"),obs.get("assertion_id")) in failure_keys for obs in run.get("observations",[])):
+        # Only the digest-rechecked trace view can provide repeat anchors.
+        # Existing runs without that view retain static-only candidates.
+        trace_context=_trace_links_for_context(run,index,cases)
+        anchors=trace_context.get("repeat_anchors",[])
+    candidates = rank_candidates(index, run, cases, changes, valid_evidence, repeat_anchors=anchors,
                                  verified_observations=failure_keys, service_prefix=service_prefix, graph=graph)
     if index.source_binding == "mismatch":
         candidates = []
@@ -211,9 +226,32 @@ def _contexts(run_id: str):
 
 
 def analyze_run(run_id: str) -> dict:
-    run, index, _cases, _changes, candidates, _unknowns, limitations, _parent, _prefix, graph = _contexts(run_id)
+    run, index, cases, _changes, candidates, unknowns, limitations, _parent, prefix, graph = _contexts(run_id)
+    normalized=[]
+    for row in candidates:
+        ref=index.symbols[row["ref_id"]]
+        retest=build_impact(index,run,cases,[ref],unknowns,kind="predicted_candidate",candidates=[row],
+                            service_prefix=prefix,graph=graph)
+        exact={r["case_id"]:r["case_version"] for r in retest["regression_recommendations"]
+               if r.get("precise_association") is True}
+        expanded={r["case_id"]:r["case_version"] for r in retest["regression_recommendations"]
+                  if r.get("precise_association") is not True}
+        normalized.append({
+            "schema":"ImpactCandidate/v1","project_id":index.project_id,"revision":index.revision,"run_id":run_id,
+            "source_digest":index.source_file_hashes.get(ref.path),"symbol_id":ref.ref_id,"path":ref.path,
+            "span":{"start_line":ref.start_line,"end_line":ref.end_line},"snippet_hash":ref.snippet_hash,
+            "basis":"client_observed_repetition_static_candidate" if row.get("repeat_anchor_id") else row["basis"],
+            "edge_ids":row.get("edge_ids",[]),"confidence":row.get("confidence","static_candidate"),
+            "unknown_reason":row.get("unknown_reason"),"retest_case_versions":exact,
+            "expanded_or_ambiguous_case_versions":expanded,"evidence_ids":row["evidence_ids"],
+            "repeat_anchor_id":row.get("repeat_anchor_id"),"anchor_evidence_ids":row.get("anchor_evidence_ids",[]),
+            "anchor_event_ids":row.get("anchor_event_ids",[]),"anchor_binding_ids":row.get("anchor_binding_ids",[]),
+            "anchor_trace_link_ids":row.get("anchor_trace_link_ids",[]),
+            "candidate_only":True,"actual_write_confirmed":False,"source_binding":index.source_binding,
+            "auto_apply":False})
     return {"run_id": run_id, "project_id": index.project_id, "revision": index.revision,
             "source_binding": index.source_binding, "source_refs": candidates, "candidates": candidates,
+            "impact_candidates":normalized,
             "limitations": list(dict.fromkeys(limitations)), "candidate_only": True,
             "indexed_symbols": len(index.symbols), "coverage_complete": index.coverage_complete,
             "static_route_candidates": len(graph.routes), "static_http_links": len(graph.http_edges)}
@@ -287,8 +325,8 @@ def _trace_links_for_context(run, index, cases):
         if (obs.get("case_id"),obs.get("assertion_id")) not in wanted or obs.get("status") not in {"PASS","FAIL","OBSERVED"}:
             continue
         ids=obs.get("evidence_ids",[])
-        if not isinstance(ids,list) or not ids or len(ids)!=len(set(ids)):continue
-        matched=set()
+        if not isinstance(ids,list) or not ids or not all(isinstance(e,str) for e in ids) or len(ids)!=len(set(ids)):continue
+        matched=set();notes=0
         for eid in ids:
             item,raw=verified_bytes(eid)
             if item is None or item.get("case_id")!=obs.get("case_id") or item.get("assertion_id")!=obs.get("assertion_id"):continue
@@ -297,12 +335,17 @@ def _trace_links_for_context(run, index, cases):
             if item.get("kind") not in {"observation","api_observation"}:continue
             try:
                 note=json.loads(raw)
-                if any(note.get(k)!=obs.get(k) for k in ("run_id","revision","case_id","case_version",
-                                  "assertion_id","kind","expected","actual","status","step_id","target")):continue
-            except (ValueError,TypeError,UnicodeError,AttributeError):
+                if not isinstance(note,dict) or any(not _same_json(note.get(k),obs.get(k)) for k in (
+                    "run_id","revision","case_id","case_version","assertion_id","kind","expected",
+                    "actual","status","step_id","target","trace_refs")):
+                    continue
+                sealed=note.get("evidence_ids")
+                if not isinstance(sealed,list) or not all(isinstance(e,str) for e in sealed) or len(sealed)!=len(set(sealed)) or set(sealed)!=set(ids)-{eid}:
+                    continue
+            except (ValueError,TypeError,UnicodeError,AttributeError,RecursionError):
                 continue
-            matched.add(eid)
-        if matched==set(ids):valid.update(matched)
+            notes+=1;matched.add(eid)
+        if matched==set(ids) and notes==1:valid.update(matched)
     safe={**trace,"events":kept,"evidence_ids":sorted(trace_ids),
           "missing_case_ids":sorted(set(missing)-good_cases),
           "backend_trace_enabled_case_ids":sorted(backend_cases)}
@@ -388,10 +431,22 @@ def source_graph_endpoint(project_id: str, revision: str):
             prior = build_source_index(v2_projects.snapshot_root(project_id, parent), previous)
             diff = v2_projects.diff_revisions(project_id, parent, revision)
             refs, unknowns = actual_changes(index, prior, diff)
+            old_hashes=defaultdict(list);new_hashes=defaultdict(list)
+            for name in diff["deleted"]:
+                if name in prior.source_file_hashes:
+                    old_hashes[prior.source_file_hashes[name]].append(name)
+            for name in diff["added"]:
+                if name in index.source_file_hashes:
+                    new_hashes[index.source_file_hashes[name]].append(name)
+            renames=[{"before_path":old_hashes[h][0],"after_path":new_hashes[h][0],"source_digest":h,
+                      "basis":"unique_identical_snapshot_bytes_candidate","git_commit_verified":False}
+                     for h in sorted(old_hashes.keys()&new_hashes.keys())
+                     if len(old_hashes[h])==len(new_hashes[h])==1]
             payload["revision_diff"] = {
+                "rename_candidates":renames[:120],
                 "from_revision": parent, "to_revision": revision, "basis": "pinned_snapshot_sha256_comparison",
                 "added": diff["added"][:200], "changed": diff["changed"][:200], "deleted": diff["deleted"][:200],
-                "truncated": any(len(diff[k]) > 200 for k in ("added", "changed", "deleted")) or len(refs) > 120,
+                "truncated": any(len(diff[k]) > 200 for k in ("added", "changed", "deleted")) or len(refs) > 120 or len(renames)>120,
                 "changed_refs": [source_ref(index, ref, reason="固定父子快照比较，不依赖用户提供的 diff 文本。",
                                              kind="change") for ref in refs[:120]],
                 "unknowns": list(dict.fromkeys([*prior.limitations, *index.limitations, *unknowns]))[:50],

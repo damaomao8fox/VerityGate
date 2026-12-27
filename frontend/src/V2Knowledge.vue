@@ -5,21 +5,29 @@ import type { ProjectRevision, Run } from './v2Api'
 interface Requirement {
  requirement_id:string; requirement_version:number; reference:string; revision:string; title:string; review_state:string;
  source:{document:string;paragraph:string;text:string;format?:string;start_line?:number;end_line?:number};
- expected:string|null;scope:string|null;conflicts:string[];unknowns:string[];current_approved_reference?:string|null
+ expected:string|null;scope:string|null;conflicts:string[];unknowns:string[];current_approved_reference?:string|null;oracle_contract?:Record<string,unknown>
 }
 interface MappedCase {case_id:string;case_version:number;status:string;reason:string;observation_refs?:{assertion_id:string;step_id?:string;status:string;evidence_ids:string[]}[]}
-interface Coverage { project_id:string;revision:string;run_id?:string|null;run_selection:string;run_revision?:string|null;counts:Record<string,number>;rows:{reference:string;title:string;scope:string;expected:string;status:string;reason:string;mapped_cases:MappedCase[]}[];limitations:string[] }
+interface Progression {
+ scope_mode:string;total:number|null;retired_excluded?:number;incomplete?:number
+ stages:{key:string;label:string;n:number;d:number;scope_denominator:number;ratio:number|null}[]
+ counts?:Record<string,number>;rows:{reference:string;status:string;incomplete:boolean;reason_codes:string[]}[]
+ limitations:string[]
+}
+interface ReviewReceipt {record_id:string;prior_record_id:string|null;recorded_at:string;reviewer_ref:string;projection_digest:string}
+interface Coverage { project_id:string;revision:string;run_id?:string|null;run_selection:string;run_revision?:string|null;counts:Record<string,number>;rows:{reference:string;title:string;scope:string;expected:string;status:string;reason:string;mapped_cases:MappedCase[]}[];limitations:string[];progression?:Progression }
 const props=defineProps<{project:ProjectRevision; run?:Run|null; runs:Run[]}>()
 const emit=defineEmits<{caseDraft:[reference:string,title:string]}>()
 const base=computed(()=>v2+'/knowledge/projects/'+encodeURIComponent(props.project.project_id))
 const requirements=ref<Requirement[]>([]), projectRequirements=ref<Requirement[]>([]), coverage=ref<Coverage>(), versions=ref<Requirement[]>([])
-const runId=ref(''), expanded=ref(''), review=ref(''), confirmed=ref(false)
+const runId=ref(''), expanded=ref(''), review=ref(''), confirmed=ref(false), approver=ref('')
+const reviewer=ref(''), reviewBusy=ref(false), reviewError=ref(''), receipts=ref<ReviewReceipt[]>([])
 const loading=ref(false), coverageLoading=ref(false), historyLoading=ref(false), busy=ref(false)
 const listError=ref(''), coverageError=ref(''), historyError=ref(''), error=ref(''), notice=ref('')
 const edit=ref<Requirement>(), formOpen=ref(false)
-const blank=()=>({title:'',document:'',paragraph:'',text:'',format:'text',startLine:'' as number|'',endLine:'' as number|'',expected:'',scope:'',conflicts:'',unknowns:''})
+const blank=()=>({title:'',document:'',paragraph:'',text:'',format:'text',startLine:'' as number|'',endLine:'' as number|'',expected:'',scope:'',conflicts:'',unknowns:'',contract:''})
 const form=ref(blank())
-let version=0, listToken=0, coverageToken=0, historyToken=0
+let version=0, listToken=0, coverageToken=0, historyToken=0, receiptToken=0
 const otherRules=computed(()=>projectRequirements.value.filter(r=>r.revision!==props.project.revision))
 const runs=computed(()=>props.runs.filter(r=>r.project_id===props.project.project_id))
 const reasonLabels:Record<string,string>={NO_APPROVED_CASE_MAPPING:'尚无已批准的精确映射用例',STALE_REQUIREMENT_VERSION:'需求版本已变化，旧引用不能算作覆盖',CURRENT_CASE_NOT_APPROVED_OR_CHANGED:'当前用例未批准或已变更',NO_RUN_SELECTED:'尚未选择运行',RUN_REVISION_MISMATCH:'运行与需求快照不一致',VERIFIED_MAPPED_CASE_FAILURE:'已核验的相关用例失败',ALL_MAPPED_CASES_VERIFIED:'已映射用例均有可核验通过证据',MAPPED_CASES_NOT_SELECTED:'本轮未运行映射用例',MAPPED_CASES_NOT_FULLY_VERIFIED:'关联用例证据尚不完整'}
@@ -40,16 +48,16 @@ async function loadCoverage(){
  finally{if(current(token)&&request===coverageToken)coverageLoading.value=false}
 }
 function reset(){
- ++version;requirements.value=[];projectRequirements.value=[];coverage.value=undefined;versions.value=[];expanded.value='';review.value='';confirmed.value=false;edit.value=undefined;formOpen.value=false;form.value=blank();error.value='';notice.value='';busy.value=false;historyLoading.value=false
+ ++version;requirements.value=[];projectRequirements.value=[];coverage.value=undefined;versions.value=[];expanded.value='';review.value='';confirmed.value=false;edit.value=undefined;formOpen.value=false;form.value=blank();error.value='';notice.value='';busy.value=false;historyLoading.value=false;approver.value='';reviewer.value='';receipts.value=[];reviewError.value='';reviewBusy.value=false;++receiptToken
  runId.value=props.run?.revision===props.project.revision?props.run.run_id:''
  void loadRequirements();void loadCoverage()
 }
 watch(()=>[props.project.project_id,props.project.revision],reset,{immediate:true})
-watch(runId,()=>void loadCoverage())
+watch(runId,()=>{void loadCoverage();void loadReceipts();reviewer.value=''})
 onUnmounted(()=>{++version})
 function openForm(row?:Requirement){
  edit.value=row;formOpen.value=true;error.value='';notice.value=''
- form.value=row?{title:row.title,document:row.source.document,paragraph:row.source.paragraph,text:row.source.text,format:row.source.format||'text',startLine:row.source.start_line??'',endLine:row.source.end_line??'',expected:row.expected||'',scope:row.scope||'',conflicts:row.conflicts.join('\n'),unknowns:row.unknowns.join('\n')}:blank()
+ form.value=row?{title:row.title,document:row.source.document,paragraph:row.source.paragraph,text:row.source.text,format:row.source.format||'text',startLine:row.source.start_line??'',endLine:row.source.end_line??'',expected:row.expected||'',scope:row.scope||'',conflicts:row.conflicts.join('\n'),unknowns:row.unknowns.join('\n'),contract:row.oracle_contract?JSON.stringify(row.oracle_contract,null,2):''}:blank()
 }
 async function save(){
  if(busy.value)return
@@ -57,7 +65,7 @@ async function save(){
  busy.value=true;error.value='';notice.value=''
  try{
   const source={document:f.document.trim(),paragraph:f.paragraph.trim(),text:f.text,format:f.format,...(f.startLine!==''?{start_line:Number(f.startLine)}:{}),...(f.endLine!==''?{end_line:Number(f.endLine)}:{})}
-  const result=await write<Requirement>(path,{revision:props.project.revision,title:f.title.trim(),source,expected:f.expected.trim()||null,scope:f.scope.trim()||null,conflicts:f.conflicts.split('\n').map(s=>s.trim()).filter(Boolean),unknowns:f.unknowns.split('\n').map(s=>s.trim()).filter(Boolean),...(row?{base_requirement_version:row.requirement_version}:{})})
+  const result=await write<Requirement>(path,{revision:props.project.revision,title:f.title.trim(),source,expected:f.expected.trim()||null,scope:f.scope.trim()||null,conflicts:f.conflicts.split('\n').map(s=>s.trim()).filter(Boolean),unknowns:f.unknowns.split('\n').map(s=>s.trim()).filter(Boolean),oracle_contract:f.contract.trim()?JSON.parse(f.contract):null,...(row?{base_requirement_version:row.requirement_version}:{})})
   if(current(token)){formOpen.value=false;review.value='';notice.value='已保存需求草稿 '+result.reference+'，尚未批准。';await Promise.all([loadRequirements(),loadCoverage()]);if(expanded.value===result.requirement_id)await history(result,true)}
  }catch(e){if(current(token))error.value=errorText(e)}
  finally{if(current(token))busy.value=false}
@@ -71,13 +79,29 @@ async function history(row:Requirement,force=false){
  finally{if(current(token)&&request===historyToken)historyLoading.value=false}
 }
 async function approve(row:Requirement){
- if(busy.value||review.value!==row.reference||!confirmed.value)return
+ if(busy.value||review.value!==row.reference||!confirmed.value||row.oracle_contract&&!approver.value.trim())return
  const token=version;busy.value=true;error.value='';notice.value=''
  try{
-  await write(base.value+'/requirements/'+encodeURIComponent(row.requirement_id)+'/approve',{requirement_version:row.requirement_version})
+  await write(base.value+'/requirements/'+encodeURIComponent(row.requirement_id)+'/approve',{requirement_version:row.requirement_version,...(row.oracle_contract?{approver_ref:approver.value.trim()}: {})})
   if(current(token)){review.value='';confirmed.value=false;notice.value='已人工批准固定规则 '+row.reference;await Promise.all([loadRequirements(),loadCoverage()]);if(expanded.value===row.requirement_id)await history(row,true)}
  }catch(e){if(current(token))error.value=errorText(e)}
  finally{if(current(token))busy.value=false}
+}
+async function loadReceipts(){
+ const token=version, seq=++receiptToken, run=runId.value
+ receipts.value=[];reviewError.value=''
+ if(!run)return
+ try{const data=await read<ReviewReceipt[]>(base.value+'/verdict-ledger/reviews'+query({revision:props.project.revision,run_id:run}));if(current(token)&&seq===receiptToken&&run===runId.value)receipts.value=data}
+ catch(e){if(current(token)&&seq===receiptToken&&run===runId.value)reviewError.value=errorText(e)}
+}
+async function appendReview(){
+ if(reviewBusy.value||!runId.value||!reviewer.value.trim()||coverage.value?.progression?.scope_mode!=='FROZEN_RUN')return
+ const token=version, run=runId.value;reviewBusy.value=true;reviewError.value=''
+ try{
+  await write(base.value+'/verdict-ledger/review',{revision:props.project.revision,run_id:run,approver_ref:reviewer.value.trim()})
+  if(current(token)&&run===runId.value){await Promise.all([loadReceipts(),loadCoverage()]);reviewer.value=''}
+ }catch(e){if(current(token)&&run===runId.value)reviewError.value=errorText(e)}
+ finally{if(current(token))reviewBusy.value=false}
 }
 function canApprove(row:Requirement){return row.review_state==='draft'&&!!row.expected&&!!row.scope&&!row.conflicts.length&&!row.unknowns.length}
 </script>
@@ -98,6 +122,7 @@ function canApprove(row:Requirement){return row.review_state==='draft'&&!!row.ex
     <label>原文起始行（可选）<input type="number" min="1" v-model.number="form.startLine"/></label><label>原文结束行（可选）<input type="number" min="1" v-model.number="form.endLine"/></label><label>需求原文<textarea v-model="form.text" rows="4" required/></label>
     <label>独立预期<textarea v-model="form.expected" rows="4" placeholder="不能由页面实际值倒推"/></label>
     <label>适用范围<textarea v-model="form.scope" rows="3"/></label>
+    <label>独立预期契约 JSON（可选）<textarea v-model="form.contract" rows="4" placeholder='{"schema":"shipready.oracle-contract/v1","source_kind":"approved_spec","comparator_id":"shipready.case_assertions","comparator_version":1,"required_evidence":["functional_assertion","client_trigger"]}'/><small>使用批准的结构化样例；不执行需求代码。留空保留旧规则行为，账本不声称机器绑定。</small></label>
     <label>未决冲突（每行一项）<textarea v-model="form.conflicts" rows="3"/></label>
     <label>待确认事项（每行一项）<textarea v-model="form.unknowns" rows="3"/></label>
    </div>
@@ -108,10 +133,10 @@ function canApprove(row:Requirement){return row.review_state==='draft'&&!!row.ex
   <article v-for="row in requirements" :key="row.reference" class="v2-subpanel">
    <div class="v2-row v2-between"><h3>{{row.title}}</h3><span class="badge" :data-tone="tone(row.review_state)">{{statusLabel(row.review_state)}}</span></div>
    <p class="v2-wrap mono">{{row.reference}}</p><p v-if="row.current_approved_reference&&row.current_approved_reference!==row.reference" class="v2-notice v2-wrap">仍在使用已批准旧版本：{{row.current_approved_reference}}</p>
-   <dl class="v2-definition"><dt>原文出处</dt><dd>{{row.source.document}} · {{row.source.paragraph}} <span v-if="row.source.start_line!=null">（行 {{row.source.start_line}}–{{row.source.end_line}}）</span></dd><dt>需求原文</dt><dd class="v2-wrap">{{row.source.text}}</dd><dt>独立预期</dt><dd>{{row.expected||'待确认'}}</dd><dt>适用范围</dt><dd>{{row.scope||'待确认'}}</dd></dl>
+   <dl class="v2-definition"><dt>原文出处</dt><dd>{{row.source.document}} · {{row.source.paragraph}} <span v-if="row.source.start_line!=null">（行 {{row.source.start_line}}–{{row.source.end_line}}）</span></dd><dt>需求原文</dt><dd class="v2-wrap">{{row.source.text}}</dd><dt>独立预期</dt><dd>{{row.expected||'待确认'}}</dd><dt>适用范围</dt><dd>{{row.scope||'待确认'}}</dd><dt>独立预期契约</dt><dd class="v2-wrap">{{row.oracle_contract?JSON.stringify(row.oracle_contract,null,2):'旧版人工规则，未采集机器契约'}}</dd></dl>
    <div v-if="row.conflicts.length||row.unknowns.length" class="v2-notice"><strong>未决冲突与未知（禁止批准）</strong><ul><li v-for="(item,i) in [...row.conflicts,...row.unknowns]" :key="i">{{item}}</li></ul></div>
-   <div class="v2-row v2-actions"><button class="button button-quiet" :disabled="busy" @click="openForm(row)">创建新规则版本</button><button class="button button-quiet" @click="history(row)">{{expanded===row.requirement_id?'收起版本历史':'查看版本历史'}}</button><button v-if="row.review_state==='draft'" class="button button-main" :disabled="!canApprove(row)||busy" @click="review=row.reference;confirmed=false">审核此固定版本</button><button v-if="row.current_approved_reference||row.review_state==='approved'" class="button button-quiet" :disabled="busy" @click="emit('caseDraft',row.current_approved_reference||row.reference,row.title)">创建关联用例草稿</button></div>
-   <div v-if="review===row.reference" class="v2-subpanel"><label class="v2-check"><input type="checkbox" v-model="confirmed"/>我已人工核对原文、独立预期及适用范围，确认批准此固定版本。</label><div class="v2-row"><button class="button button-main" :disabled="!confirmed||busy" @click="approve(row)">确认批准需求</button><button class="button button-quiet" :disabled="busy" @click="review='';confirmed=false">取消审核</button></div></div>
+   <div class="v2-row v2-actions"><button class="button button-quiet" :disabled="busy" @click="openForm(row)">创建新规则版本</button><button class="button button-quiet" @click="history(row)">{{expanded===row.requirement_id?'收起版本历史':'查看版本历史'}}</button><button v-if="row.review_state==='draft'" class="button button-main" :disabled="!canApprove(row)||busy" @click="review=row.reference;confirmed=false;approver=''">审核此固定版本</button><button v-if="row.current_approved_reference||row.review_state==='approved'" class="button button-quiet" :disabled="busy" @click="emit('caseDraft',row.current_approved_reference||row.reference,row.title)">创建关联用例草稿</button></div>
+   <div v-if="review===row.reference" class="v2-subpanel"><label class="v2-check"><input type="checkbox" v-model="confirmed"/>我已人工核对原文、独立预期及适用范围，确认批准此固定版本。</label><label v-if="row.oracle_contract">审批者本地别名<input v-model="approver" placeholder="例如 QA01" maxlength="64"/></label><div class="v2-row"><button class="button button-main" :disabled="!confirmed||busy||(!!row.oracle_contract&&!approver.trim())" @click="approve(row)">确认批准需求</button><button class="button button-quiet" :disabled="busy" @click="review='';confirmed=false">取消审核</button></div></div>
    <div v-if="expanded===row.requirement_id" class="v2-subpanel"><h4>不可变规则版本历史</h4><p v-if="historyLoading" class="v2-muted">读取版本…</p><p v-if="historyError" class="v2-error" role="alert">{{historyError}}</p><div v-for="old in versions" :key="old.reference" class="v2-list-row"><div><strong class="v2-wrap">{{old.reference}}</strong><small>{{statusLabel(old.review_state)}} · {{short(old.revision)}} · {{old.title}}</small><p class="v2-wrap">{{old.source.document}} · {{old.source.paragraph}} · {{old.source.text}}</p><p class="v2-wrap">预期：{{old.expected||'未知'}} · 范围：{{old.scope||'未知'}}</p><p v-if="old.conflicts.length||old.unknowns.length">未决：{{[...old.conflicts,...old.unknowns].join('；')}}</p></div></div></div>
   </article>
  <details v-if="otherRules.length" class="v2-subpanel"><summary>其他快照上的最新规则（{{otherRules.length}}）：不会自动计入当前覆盖</summary><div v-for="row in otherRules" :key="row.reference" class="v2-list-row"><div><strong>{{row.title}}</strong><small class="v2-wrap">{{row.reference}} · {{short(row.revision)}} · {{statusLabel(row.review_state)}}</small></div><button class="button button-quiet" :disabled="busy" @click="openForm(row)">迁移为当前快照的规则草稿</button></div></details>
@@ -123,6 +148,24 @@ function canApprove(row:Requirement){return row.review_state==='draft'&&!!row.ex
   <p v-if="coverageLoading" class="v2-muted" role="status">正在核验映射及证据…</p><p v-if="coverageError" class="v2-error" role="alert">{{coverageError}}</p>
   <template v-if="coverage"><p class="v2-muted">运行选择：{{reason(coverage.run_selection)}}<span v-if="coverage.run_id"> · {{coverage.run_id}}</span></p><div class="v2-metrics"><div v-for="(label,key) in states" :key="key"><small>{{label}}</small><strong :data-tone="tone(key)">{{coverage.counts[key]}}</strong></div></div>
    <p v-if="coverage.counts.approved_total===0" class="v2-muted">分母为零，覆盖率未知。</p>
+   <section v-if="coverage.progression" class="v2-subpanel" aria-label="冻结规则审计进度">
+    <h3>独立预期与证据进度（独立于旧版功能计数）</h3>
+    <p class="v2-muted">{{coverage.progression.scope_mode==='FROZEN_RUN'?'此运行冻结的适用规则':coverage.progression.scope_mode==='CURRENT_INVENTORY_PREVIEW'?'当前计划预览，未运行':'冻结范围未采集或不匹配'}} · 分母 {{coverage.progression.total??'未知'}}；退役排除 {{coverage.progression.retired_excluded??'未知'}}</p>
+    <div v-if="coverage.progression.stages.length" class="v2-metrics">
+     <div v-for="stage in coverage.progression.stages" :key="stage.key"><small>{{stage.label}}</small><strong>{{stage.n}} / {{stage.d}}</strong><small>全部冻结规则 {{stage.scope_denominator}} · {{stage.ratio===null?'未知':stage.ratio+'%'}}</small></div>
+    </div>
+    <p class="v2-wrap" v-if="coverage.progression.counts">通过 {{coverage.progression.counts.PASS}} · 确证失败 {{coverage.progression.counts.FAIL}} · 受阻 {{coverage.progression.counts.BLOCKED}} · 未测 {{coverage.progression.counts.NOT_TESTED}} · 未核验 {{coverage.progression.counts.UNKNOWN}} · 不完整 {{coverage.progression.incomplete}}</p>
+    <details v-if="coverage.progression.rows.length"><summary>逐规则证明缺口</summary><p class="v2-wrap" v-for="row in coverage.progression.rows" :key="row.reference">{{row.reference}} · {{statusLabel(row.status)}} · {{row.reason_codes.join('；')}}</p></details>
+    <p class="v2-muted" v-for="item in coverage.progression.limitations" :key="item">{{item}}</p>
+    <template v-if="runId&&coverage.progression.scope_mode==='FROZEN_RUN'">
+     <h4>追加本地人工复核回执</h4><p class="v2-muted">服务重新核验证据；新记录附上前一条回执，不修改原验收或已有回执。别名为本地声明，不证明账户身份。</p>
+     <label>复核者别名<input v-model="reviewer" maxlength="64" placeholder="例如 QA01"/></label>
+     <button class="button button-quiet" :disabled="reviewBusy||!reviewer.trim()" @click="appendReview">核验并追加复核</button>
+     <button class="button button-quiet" @click="loadReceipts">读取已有回执</button>
+     <p v-if="reviewError" class="v2-error" role="alert">{{reviewError}}</p>
+     <p v-for="receipt in receipts" :key="receipt.record_id" class="v2-wrap">{{receipt.recorded_at}} · {{receipt.reviewer_ref}} · {{short(receipt.record_id)}} · 前序 {{receipt.prior_record_id?short(receipt.prior_record_id):'首条'}} </p>
+    </template>
+   </section>
    <div v-for="row in coverage.rows" :key="row.reference" class="v2-subpanel"><div class="v2-row v2-between"><strong>{{row.title}}</strong><span class="badge" :data-tone="tone(row.status)">{{states[row.status]||row.status}}</span></div><p class="v2-wrap">{{row.reference}} · {{reason(row.reason)}}</p><p class="v2-muted">预期：{{row.expected}} · 范围：{{row.scope}}</p><div v-for="c in row.mapped_cases" :key="c.case_id+'@'+c.case_version" class="v2-list-row"><div><strong class="v2-wrap">{{c.case_id}}@{{c.case_version}}</strong><small>{{states[c.status]||c.status}} · {{reason(c.reason)}}</small><div v-for="obs in c.observation_refs||[]" :key="obs.assertion_id" class="v2-wrap">断言 {{obs.assertion_id}} · {{states[obs.status]||obs.status}} <a v-for="eid in obs.evidence_ids" v-if="coverage.run_id" :key="eid" class="text-link v2-evidence-id" :href="evidenceUrl(coverage.run_id,eid)" target="_blank" rel="noopener">核验证据 {{short(eid)}}</a></div></div></div></div>
    <ul class="v2-muted"><li v-for="line in coverage.limitations" :key="line">{{line}}</li></ul>
   </template>

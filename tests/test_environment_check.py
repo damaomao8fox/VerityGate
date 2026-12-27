@@ -33,3 +33,17 @@ def test_explicit_data_and_port_probe_isolated_and_cleans_up():
         assert observed["data_directory"]["status"] == "PASS"
         assert observed["chromium"]["status"] == "BLOCKED"
         assert not list(path.glob(".shipready-check-*"))
+
+
+def test_local_http_probe_requires_explicit_permission_and_real_challenge():
+    with tempfile.TemporaryDirectory() as folder, patch("shipready.environment_check._browser", return_value={"check":"chromium", "status":"UNKNOWN", "reason":"NOT_PROBED"}):
+        read_only = inspect_environment(directory=Path(folder), probe_loopback_http=True)
+        checks = {item["check"]: item for item in read_only["checks"]}
+        assert checks["loopback_http"]["status"] == "UNKNOWN"
+        assert read_only["network_probe_performed"] is False
+        explicit = inspect_environment(directory=Path(folder), probe=True, probe_loopback_http=True)
+        checks = {item["check"]: item for item in explicit["checks"]}
+        assert checks["loopback_http"]["status"] == "PASS"
+        assert checks["loopback_http"]["capability"] == "single_process_only"
+        assert explicit["network_probe_performed"] is True
+        assert explicit["external_network_probe_performed"] is False

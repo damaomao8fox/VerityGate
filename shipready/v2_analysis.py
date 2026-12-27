@@ -14,7 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import sol
+from . import sol, dispatch_receipts as receipts
 from . import local_analysis as la
 from .model_dispatch import inline_adapter
 from .model_gateway import GatewayError, model_call_lock
@@ -94,6 +94,7 @@ def _db():
             output_json TEXT, limitations_json TEXT NOT NULL)""")
         conn.execute("CREATE INDEX IF NOT EXISTS v2_analysis_cache ON v2_analysis_jobs(cache_key,status)")
         conn.execute("CREATE INDEX IF NOT EXISTS v2_analysis_run ON v2_analysis_jobs(run_id)")
+        receipts.ensure_schema(conn)
         conn.commit()
         with conn:
             yield conn
@@ -159,6 +160,9 @@ async def set_authorization(project_id: str, payload: Authorization):
                 (project_id, sol.MODEL))]
             db.execute("""UPDATE v2_analysis_jobs SET status='cancelled',phase='cancelled',finished_at=?
                          WHERE project_id=? AND model IS NOT ? AND status IN ('queued','running')""", (utc_now(), project_id, sol.MODEL))
+            for jid in cancelled:
+                row=db.execute("SELECT * FROM v2_analysis_jobs WHERE job_id=?",(jid,)).fetchone()
+                receipts.record(db,row,"cancelled",validation_status="CANCELLED")
     for job in cancelled:
         task = _TASKS.get((str(data_dir()), job))
         if task:
@@ -166,7 +170,7 @@ async def set_authorization(project_id: str, payload: Authorization):
     return _auth_payload(project_id)
 
 
-def _status(row) -> dict:
+def _status(row,db=None) -> dict:
     item = dict(row)
     output = json.loads(item.pop("output_json") or "{}")
     limitations = json.loads(item.pop("limitations_json"))
@@ -185,21 +189,22 @@ def _status(row) -> dict:
     item["expand_regression"] = output.get("expand_regression", False)
     item["advisory_only"] = True
     item["drafts_require_review"] = True
+    item["dispatch_receipt"]=receipts.summary(db,item["job_id"]) if db is not None else None
     return item
 
 
 def get_analysis(job_id: str) -> dict:
     with _db() as db:
         row = db.execute("SELECT * FROM v2_analysis_jobs WHERE job_id=?", (job_id,)).fetchone()
-    if row is None:
-        error(404, "ANALYSIS_NOT_FOUND", "分析任务不存在。")
-    return _status(row)
+        if row is None:
+            error(404, "ANALYSIS_NOT_FOUND", "分析任务不存在。")
+        return _status(row,db)
 
 
 def list_analysis(run_id: str) -> list[dict]:
     with _db() as db:
         values = db.execute("SELECT * FROM v2_analysis_jobs WHERE run_id=? ORDER BY created_at,job_id", (run_id,))
-        return [_status(row) for row in values]
+        return [_status(row,db) for row in values]
 
 
 @router.get("/analysis")
@@ -212,7 +217,7 @@ def analysis_list(project_id: str, run_id: str | None = None):
         else:
             rows = db.execute("SELECT * FROM v2_analysis_jobs WHERE project_id=? ORDER BY created_at DESC LIMIT 100",
                               (project_id,))
-        return [_status(row) for row in rows]
+        return [_status(row,db) for row in rows]
 
 
 @router.get("/analysis/{job_id}")
@@ -220,14 +225,28 @@ def analysis_detail(job_id: str):
     return get_analysis(job_id)
 
 
-def _job_update(job_id: str, fields: dict, statuses: tuple[str, ...] = _ACTIVE) -> bool:
+def _job_update(job_id: str, fields: dict, statuses: tuple[str, ...] = _ACTIVE, *, event=None, receipt=None) -> bool:
     # Field names are trusted internal constants, never derived from requests.
     with _db() as db:
         sql = ",".join(f"{key}=?" for key in fields)
         where = ",".join("?" for _ in statuses)
         cur = db.execute(f"UPDATE v2_analysis_jobs SET {sql} WHERE job_id=? AND status IN ({where})",
                          (*fields.values(), job_id, *statuses))
+        if cur.rowcount:
+            automatic={"complete":("validated","VERIFIED"),"blocked":("rejected","BLOCKED"),"cancelled":("cancelled","CANCELLED")}
+            chosen,state=automatic.get(fields.get("status"),(None,None))
+            if event or chosen:
+                row=db.execute("SELECT * FROM v2_analysis_jobs WHERE job_id=?",(job_id,)).fetchone()
+                meta=dict(receipt or {})
+                if state:meta.setdefault("validation_status",state)
+                receipts.record(db,row,event or chosen,**meta)
         return cur.rowcount == 1
+
+
+def _dispatch_event(job_id,event,**meta):
+    with _db() as db:
+        row=db.execute("SELECT * FROM v2_analysis_jobs WHERE job_id=?",(job_id,)).fetchone()
+        if row is not None:receipts.record(db,row,event,**meta)
 
 
 @router.post("/analysis/{job_id}/cancel")
@@ -247,12 +266,13 @@ def recover_interrupted_analysis() -> None:
     from .v2_agent_analysis import recover_interrupted
     recover_interrupted()
     with _db() as db:
-        rows = list(db.execute("SELECT job_id,limitations_json FROM v2_analysis_jobs WHERE status IN ('queued','running')"))
+        rows = list(db.execute("SELECT * FROM v2_analysis_jobs WHERE status IN ('queued','running')"))
         for row in rows:
             limits = json.loads(row["limitations_json"]) + ["服务已重启，未完成分析不会自动重试。"]
             db.execute("""UPDATE v2_analysis_jobs SET status='blocked',phase='blocked',finished_at=?,limitations_json=?
                         WHERE job_id=? AND status IN ('queued','running')""",
                        (utc_now(), la.canonical(limits), row["job_id"]))
+            receipts.record(db,row,"interrupted",validation_status="BLOCKED")
 
 
 async def shutdown_analysis() -> None:
@@ -926,11 +946,22 @@ async def _execute(job_id: str, req: AnalysisRequest, data: dict, settings: la.L
             started = time.monotonic()
             if not _job_update(job_id, {"status": "running", "phase": "inference",
                                        "started_at": utc_now(), "queue_ms": round((started - queued_at) * 1000),
-                                       "calls": 1}, ("queued",)):
+                                       "calls": 1}, ("queued",),event="dispatch_requested",
+                               receipt={"evidence":{"platform_dispatch_requested":True},
+                                        "timings":{"queue_ms":round((started-queued_at)*1000)}}):
                 return
             def parsing():
                 _job_update(job_id, {"phase": "parsing"}, ("running",))
-            result = await inline_adapter(req.provider).request(settings, req.task, data, on_parsing=parsing)
+            def dispatch_event(kind,**meta):
+                _dispatch_event(job_id,kind,**meta)
+            result = await inline_adapter(req.provider).request(settings, req.task, data, on_parsing=parsing,on_event=dispatch_event)
+            if req.provider=="local":
+                # The adapter returns validated content, not original HTTP wire
+                # bytes. Never mislabel its canonical digest as provider proof.
+                _dispatch_event(job_id,"response_received",response_digest=la.digest(result.output),
+                                evidence={"response_digest_kind":"canonical_validated_adapter_output"},
+                                timings={"provider_roundtrip_ms":result.inference_ms,"inference_ms":None})
+            validation_start=time.monotonic()
             output = _postvalidate(req.task, data, result.output, req.project_id, policy)
             if req.task in {"T3", "T4", "T5"}:
                 _, _, _, current_digest, _, fitted, _ = _prepare(req)
@@ -941,8 +972,11 @@ async def _execute(job_id: str, req: AnalysisRequest, data: dict, settings: la.L
                 return
             _job_update(job_id, {"status": "complete", "phase": "complete", "finished_at": utc_now(),
                 "output_json": la.canonical(output), "input_tokens": result.input_tokens,
-                "output_tokens": result.output_tokens, "inference_ms": result.inference_ms,
-                "parse_ms": result.parse_ms, "duration_ms": round((time.monotonic() - queued_at) * 1000)}, ("running",))
+                "output_tokens": result.output_tokens, "inference_ms": None if req.provider=="sol" else result.inference_ms,
+                "parse_ms": result.parse_ms, "duration_ms": round((time.monotonic() - queued_at) * 1000)}, ("running",),
+                receipt={"timings":{"validation_ms":round((time.monotonic()-validation_start)*1000),
+                                    "provider_roundtrip_ms":result.inference_ms,"inference_ms":None,
+                                    "lifecycle_ms":round((time.monotonic()-queued_at)*1000)}})
     except asyncio.CancelledError:
         _job_update(job_id, {"status": "cancelled", "phase": "cancelled", "finished_at": utc_now(),
                             "duration_ms": round((time.monotonic() - queued_at) * 1000)})
@@ -952,7 +986,9 @@ async def _execute(job_id: str, req: AnalysisRequest, data: dict, settings: la.L
         message = str(exc) if isinstance(exc, GatewayError) else "分析无法完成；功能验收结果保留。"
         _job_update(job_id, {"status": "blocked", "phase": "blocked", "finished_at": utc_now(),
                             "limitations_json": la.canonical(existing["limitations"] + [message]),
-                            "duration_ms": round((time.monotonic() - queued_at) * 1000)})
+                            "duration_ms": round((time.monotonic() - queued_at) * 1000)},
+                    receipt={"evidence":{"reason_code":exc.code if isinstance(exc,sol.SolError) else "ANALYSIS_BLOCKED"},
+                             "timings":{"lifecycle_ms":round((time.monotonic()-queued_at)*1000),"inference_ms":None}})
 
 
 @router.post("/analysis", status_code=202)
@@ -1008,6 +1044,14 @@ async def submit(req: AnalysisRequest):
              (sol.MODEL if req.provider == "sol" else la.MODEL) if mode == "model" else None,
              int(cached_output is not None), la.input_size(req.task, data) if mode == "model" else 0,
              program_output if program_output is not None else cached_output, la.canonical(limitations)))
+        row=db.execute("SELECT * FROM v2_analysis_jobs WHERE job_id=?",(job_id,)).fetchone()
+        adapter=inline_adapter(req.provider)
+        provider=adapter.mode.value if mode=="model" else "OFFLINE"
+        wire_digest=adapter.dispatch_digest(settings,req.task,data) if settings and fitted and mode=="model" else None
+        receipts.record(db,row,"prepared",provider=provider,dispatch_digest=wire_digest)
+        if mode!="model":receipts.record(db,row,"program_only",evidence={"program_only":True},validation_status="NOT_APPLICABLE")
+        elif cached_output is not None:receipts.record(db,row,"cache_reused",evidence={"cache_reused":True},validation_status="CACHED")
+        elif initial=="blocked":receipts.record(db,row,"rejected",validation_status="BLOCKED")
     if initial == "queued":
         key_ = (str(data_dir()), job_id)
         task = asyncio.create_task(_execute(job_id, req, data, settings, time.monotonic(), policy))

@@ -36,12 +36,26 @@ class InlineAdapter:
             return local.LocalSettings.configured()
         raise GatewayError("没有可执行的进程内模型适配器。")
 
+    def dispatch_digest(self,settings,task,data):
+        if self.mode==ModelMode.CODEX_CLI and isinstance(settings,sol.SolSettings):
+            return sol.dispatch_digest(task,data)
+        if self.mode==ModelMode.LOCAL_QWEN and isinstance(settings,local.LocalSettings):
+            compact,reverse=local.compact_payload(task,data)
+            # Same local Chat Completions body; never include auth headers.
+            return local.digest({"model":settings.gateway.model,
+                "messages":[{"role":"system","content":local.prompt(task,data)},
+                            {"role":"user","content":local.canonical(compact)}],
+                "response_format":{"type":"json_schema","json_schema":{"name":"shipready_"+task.lower(),
+                    "strict":True,"schema":local.response_schema(task,reverse,compact)}},
+                "max_tokens":settings.max_tokens,"reasoning_effort":"none","temperature":0,"stream":False})
+        raise GatewayError("分析适配器与现有模型设置不一致。")
+
     async def request(self, settings: local.LocalSettings | sol.SolSettings, task: str,
-                      data: dict, *, on_parsing=None) -> local.Response:
+                      data: dict, *, on_parsing=None,on_event=None) -> local.Response:
         if task not in TASKS:
             raise GatewayError("不支持此分析任务。")
         if self.mode == ModelMode.CODEX_CLI and isinstance(settings, sol.SolSettings):
-            return await sol.request_sol(settings, task, data, on_parsing=on_parsing)
+            return await sol.request_sol(settings, task, data, on_parsing=on_parsing,**({"on_event":on_event} if on_event else {}))
         if self.mode == ModelMode.LOCAL_QWEN and isinstance(settings, local.LocalSettings):
             return await local.request_local(settings, task, data, on_parsing=on_parsing)
         raise GatewayError("分析适配器与现有模型设置不一致。")

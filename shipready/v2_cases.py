@@ -496,6 +496,8 @@ def _review(case_id: str, payload: dict, state: str) -> dict:
             if row["review_state"] == "retired":
                 error(409, "CASE_RETIRED", "已停用版本不可再次批准，请派生草稿。")
             _validate_approval(row)
+            from .oracle_manifest import validate_case_oracle
+            validate_case_oracle(conn, row)
             if is_generated_case(row):
                 from .v2_scenarios import validate_scenario_review
                 validate_scenario_review(conn, row)

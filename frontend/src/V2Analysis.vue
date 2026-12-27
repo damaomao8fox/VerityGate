@@ -34,6 +34,10 @@ const source=ref<SourceDetail>()
 const sourceBusy=ref(false)
 const sourceError=ref('')
 const selectedJob=computed(()=>jobs.value.find(j=>j.job_id===selectedId.value))
+type DispatchReceipt={schema:string;provider:string;attempt_id:string;input_digest:string;dispatch_digest:string|null;response_digest:string|null;recovery_of:string|null;validation_status:string;events:string[];execution_evidence:Record<string,unknown>;timings:Record<string,number|null>}
+const selectedProof=computed(()=>(selectedJob.value as (Advice & {dispatch_receipt?:DispatchReceipt|null})|undefined)?.dispatch_receipt)
+const recoverable=computed(()=>Boolean((selectedJob.value as (Advice & {recovery_available?:boolean})|undefined)?.recovery_available))
+
 const tasks:Record<AnalysisTask,string>={T1:'提取需求规则',T2:'起草用例',T3:'诊断已证实失败',T4:'代码修改建议',T5:'解释关联影响'}
 const needsRun=computed(()=>['T3','T4','T5'].includes(task.value))
 const needsFailed=computed(()=>task.value==='T3'||task.value==='T4')
@@ -244,9 +248,20 @@ async function openSource(job:Advice,refId:string){
     <button v-for="job in jobs" :key="job.job_id" type="button" class="v2-observation" :aria-pressed="job.job_id===selectedId" @click="selectedId=job.job_id"><span><strong>{{label(job)}}<span v-if="job.provider==='sol_agent'"> · 子智能体工单</span></strong><small>{{short(job.job_id)}} · {{short(job.revision)}}</small></span><span class="badge" :data-tone="tone(job.status)">{{statusLabel(job.status)}}</span></button>
    </div>
    <div v-if="selectedJob" class="v2-analysis-output">
-    <div class="v2-row v2-between"><h4>{{label(selectedJob)}} · {{statusLabel(selectedJob.status)}}</h4><button v-if="jobActive(selectedJob)" class="button button-stop" :disabled="busy" @click="cancelJob(selectedJob)">取消分析</button></div>
-    <p class="v2-muted">{{selectedJob.model || '程序判定'}} · {{selectedJob.provider==='sol_agent'?'子智能体工单 · 平台未调用模型 · 外部调用次数未知':'模型调用 '+selectedJob.calls+' 次'}} · {{selectedJob.cached?'已缓存复用':'非缓存'}} · 阶段 {{selectedJob.phase}}<span v-if="selectedJob.duration_ms!=null"> · 耗时 {{selectedJob.duration_ms}} ms</span></p>
-    <p v-if="selectedJob.provider==='sol_agent'" class="v2-notice">可信操作者领取及回填；{{selectedJob.worker_submission_received?'已收到并校验提交内容，模型身份仅为操作者声明。':'尚无已接收的外部结果，不能视为已调用模型。'}}</p><p class="v2-notice">以下为独立 AI 建议，不代替实测结论。</p>
+    <div class="v2-row v2-between"><h4>{{label(selectedJob)}} · {{statusLabel(selectedJob.status)}}</h4><button v-if="jobActive(selectedJob)||recoverable" class="button button-stop" :disabled="busy" @click="cancelJob(selectedJob)">{{recoverable?'取消恢复资格':'取消分析'}}</button></div>
+    <p class="v2-muted">{{selectedJob.model || '程序判定'}} · {{selectedJob.provider==='sol_agent'?'子智能体工单 · 平台未调用模型 · 外部调用次数未知':'平台记录尝试 '+selectedJob.calls+' 次'}} · {{selectedJob.cached?'已缓存复用':'非缓存'}} · 阶段 {{selectedJob.phase}}<span v-if="selectedJob.duration_ms!=null"> · 耗时 {{selectedJob.duration_ms}} ms</span></p>
+    <p v-if="selectedJob.provider==='sol_agent'" class="v2-notice">可信操作者领取及回填；{{selectedJob.worker_submission_received?(selectedJob.status==='complete'?'已收到且通过结构及证据引用校验；外部模型身份未独立核实。':'已收到提交，未通过最终核验或未完成。'):'尚无已接收的外部结果，不能视为已调用模型。'}}</p>
+    <p v-if="recoverable" class="v2-notice">原工单中断并保持受阻。仅可信操作者可用原私有恢复能力和中断前已封存的同一回复恢复一次；不重新推理。</p>
+    <section v-if="selectedProof" class="v2-subpanel">
+     <h4>派发凭据记录（非模型身份证明）</h4>
+     <p>{{selectedProof.provider}} · {{selectedProof.validation_status}} · {{selectedProof.execution_evidence.replay?'原回复恢复':'独立任务'}}</p>
+     <p v-if="selectedProof.recovery_of">原受阻尝试：{{short(selectedProof.recovery_of)}}</p>
+     <p class="v2-muted">阶段 {{selectedProof.events.join(' → ')}}；外部模型调用次数 {{selectedProof.execution_evidence.external_model_calls??'未知'}}；独立副本复测未记录于此凭据。</p>
+     <p v-if="selectedProof.execution_evidence.operator_witness_declared" class="v2-muted">操作员声明已观察外部执行；不是平台独立核验。</p>
+     <details><summary>摘要与测量值</summary><pre class="v2-json">{{JSON.stringify(selectedProof,null,2)}}</pre></details>
+    </section>
+    <p v-else class="v2-muted">历史任务未采集派发凭据，不推断模型身份或次数。</p>
+    <p class="v2-notice">以下为独立 AI 建议，不代替实测结论。</p>
     <ul v-if="selectedJob.limitations.length" class="v2-muted"><li v-for="line in selectedJob.limitations" :key="line">{{line}}</li></ul>
     <div v-if="selectedJob.run_id&&selectedJob.trace_evidence_ids?.length" class="v2-subpanel">
      <strong>独立运行时摘要引用</strong><p class="v2-muted">与功能证据、源码定位分开；所引时序与服务自报不证明因果或后台执行。</p>

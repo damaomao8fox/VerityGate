@@ -342,6 +342,11 @@ def response_schema(task: str, reverse: dict[str, dict[str, str]], data: dict) -
             for name, field in props.items():
                 domain = _OUTPUT_DOMAINS.get(name)
                 allowed = list(reverse.get(domain, {})) if domain else []
+                if task == "T4" and name == "retest_case_ids":
+                    # The primary failed case also has an alias, but only
+                    # explicitly supplied related_cases may be recommended.
+                    related = _ids(data.get("related_cases", []), "case_id")
+                    allowed = [alias for alias in allowed if alias in related]
                 if domain is None:
                     continue
                 if field.get("type") == "array":

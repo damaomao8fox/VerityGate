@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
 import { api } from './api'
-import { errorText, short, v2Revision } from './v2Api'
-import type { ProjectRevision } from './v2Api'
+import { errorText, query, read, short, v2, v2Revision } from './v2Api'
+import type { ProjectRevision, CaseVersion } from './v2Api'
 
 interface SourceRef {source_path:string;line:number;source_sha256:string}
-interface Field {name:string|null;kind:string;type?:string|null;required:boolean|null;test_id?:string|null}
+interface Field {name:string|null;kind:string;type?:string|null;required:boolean|null;test_id?:string|null;trigger_kind?:string;implicit_enter_candidate?:boolean|null;form_association?:string;custom_handler_declared?:boolean;action_override?:boolean;target_nonself?:boolean|null}
 interface Endpoint extends SourceRef {
   method:string;path:string;path_complete:boolean;framework:string;handler:string|null
   request_fields:Field[];response_fields:Field[];response_shape:string
@@ -27,11 +27,69 @@ interface Profile {
     entry_candidates:(SourceRef & {kind:string;path?:string;symbol?:string;script?:string;candidate_command?:string;module_candidate?:string;requires_script_review?:boolean})[];
     port_candidates:(SourceRef & {port:number;framework:string})[]}
   scan:{candidate_files:number;scanned_files:number;snapshot_files:number;skipped_files:number;budget_exhausted:boolean}
+  execution_capabilities?: {strict_lane:string;native_forms:string;credential_sessions:string;owner_lane:string;owner_lane_status:string;trigger_hints_only:boolean}
 }
 const props=defineProps<{project:ProjectRevision}>()
 const emit=defineEmits<{configure:[];cases:[]}>()
 const profile=ref<Profile>(), loading=ref(false), problem=ref('')
 let controller:AbortController|undefined, token=0
+interface Plan {schema:string;project_id:string;revision:string;case_id:string;case_version:number;rule_digest:string;
+ target_digest:string;policy_digest:string;plan_digest:string;lane:string;trigger_kind:string;state_scope:string;
+ expires_at:string;block_reason:string|null;readiness:string;trigger_observed:boolean;owner_executor_verified:boolean;
+ authorization_granted:boolean;steps:{step_id:string;trigger_kind:string;reason_code:string|null;actual_trigger_verified:boolean}[]}
+const caseRows=ref<CaseVersion[]>([]), selectedCase=ref(''), selectedLane=ref(''), plan=ref<Plan>(),
+ planBusy=ref(false), planProblem=ref(''), casesLoaded=ref(false)
+let planToken=0
+const triggers:Record<string,string>={
+ NATIVE_SUBMIT:'原生提交候选（严格沙箱受限）',JS_CONTROL:'非原生按钮候选（未证明 JS 行为）',
+ API_REPLAY:'已批准接口重放候选',UNKNOWN:'未知 / 需检查真实控件',NON_TRIGGER:'非提交动作',MIXED:'多种触发方式',
+}
+const lanes:Record<string,string>={STRICT_SANDBOX:'原严格沙箱',APPROVED_API_REPLAY:'已批准接口独立执行',OWNER_TARGET:'自有应用独立目标（未签收）'}
+const blockers:Record<string,string>={
+ OWNER_ISOLATION_AND_INDEPENDENT_EXECUTOR_UNVERIFIED:'独立目标隔离、执行器与证据尚未核验，禁用此通道。',
+ ROLE_SESSION_NOT_SUPPORTED_IN_STRICT_LANE:'原严格通道不能建立获准角色会话。',
+ ORIGINAL_TRIGGER_SUBSTITUTION_FORBIDDEN:'界面原触发不可用接口替代计分。请改为另行批准的接口用例。',
+ EXPLICIT_API_CASE_USE_API_REPLAY_LANE:'该用例为独立接口执行，不是浏览器界面验收。',
+ TARGET_MISSING_OR_UNAUTHORIZED:'缺少固定且授权的可执行目标。',CASE_NOT_APPROVED:'用例尚未批准。',
+ API_OUTSIDE_REGISTERED_SCOPE:'接口路径或方法不在已有授权范围。',
+ STATIC_NATIVE_CANDIDATE_RUNTIME_GUARD_REQUIRED:'静态线索可能涉及原生提交，必须在真实控件操作前确认；严禁放宽沙箱。',
+ DYNAMIC_TRIGGER_RUNTIME_GUARD_REQUIRED:'触发方式无法从源码唯一确认，执行时需重新核对。',
+}
+const caseKey=(row:CaseVersion)=>row.case_id+'@'+row.case_version
+function clearPlan(){
+ ++planToken;plan.value=undefined;planBusy.value=false;planProblem.value=''
+}
+async function loadPlanCases(){
+ if(planBusy.value)return
+ const mine=++planToken,id=props.project.project_id
+ planBusy.value=true;planProblem.value='';plan.value=undefined
+ try {
+  const rows=await read<CaseVersion[]>(v2+'/cases'+query({project_id:id}))
+  if(mine!==planToken)return
+  caseRows.value=rows.filter(c=>c.project_id===id&&c.review_state==='approved')
+  casesLoaded.value=true
+  if(!caseRows.value.some(c=>caseKey(c)===selectedCase.value))selectedCase.value=caseRows.value[0]?caseKey(caseRows.value[0]):''
+ }catch(e){if(mine===planToken)planProblem.value=errorText(e)}
+ finally{if(mine===planToken)planBusy.value=false}
+}
+async function previewPlan(){
+ const chosen=caseRows.value.find(c=>caseKey(c)===selectedCase.value)
+ if(!chosen||planBusy.value)return
+ const mine=++planToken,id=props.project.project_id,rev=props.project.revision
+ const values={case_id:chosen.case_id,case_version:String(chosen.case_version),...(selectedLane.value?{lane:selectedLane.value}:{})}
+ planBusy.value=true;planProblem.value='';plan.value=undefined
+ try{
+  const got=await api<Plan>(v2Revision(id,rev)+'/execution-plan'+query(values),{signal:AbortSignal.timeout(24000)})
+  if(mine!==planToken)return
+  if(got.schema!=='shipready.execution-plan/v1'||got.project_id!==id||got.revision!==rev||
+     got.case_id!==chosen.case_id||got.case_version!==chosen.case_version||got.rule_digest!==chosen.rule_digest||
+     got.trigger_observed!==false||got.authorization_granted!==false||got.owner_executor_verified!==false)throw new Error('计划未绑定到当前版本或不是只读预览。')
+  plan.value=got
+ }catch(e){if(mine===planToken)planProblem.value=errorText(e)}
+ finally{if(mine===planToken)planBusy.value=false}
+}
+watch([selectedCase,selectedLane],clearPlan)
+
 const status:Record<string,string>={IDENTIFIED:'已提取静态候选',PARTIAL:'仅部分识别',UNKNOWN:'无法识别'}
 const readiness:Record<string,string>={STATIC_READY:'快照可作为离线测试目标',SERVICE_REGISTERED:'已登记回环服务，未访问验证',BLOCKED:'当前快照没有可执行目标'}
 const layers:Record<string,string>={frontend_backend:'前后端工程',frontend:'前端工程',backend:'后端工程',unknown:'未识别工程结构'}
@@ -76,8 +134,8 @@ async function load(){
  }catch(e){if(mine===token)problem.value=own.signal.aborted?'读取项目画像超时。':errorText(e)}
  finally{window.clearTimeout(timeout);if(mine===token)loading.value=false}
 }
-watch(()=>[props.project.project_id,props.project.revision],()=>void load(),{immediate:true})
-onUnmounted(()=>{++token;controller?.abort()})
+watch(()=>[props.project.project_id,props.project.revision],()=>{clearPlan();caseRows.value=[];casesLoaded.value=false;selectedCase.value='';selectedLane.value='';void load()},{immediate:true})
+onUnmounted(()=>{++token;++planToken;controller?.abort()})
 </script>
 
 <template>
@@ -108,6 +166,25 @@ onUnmounted(()=>{++token;controller?.abort()})
     <div class="v2-row v2-actions">
      <button v-if="profile.setup.readiness==='BLOCKED'" type="button" class="button button-quiet" @click="emit('configure')">导入产物或登记服务</button>
      <button type="button" class="button button-quiet" @click="emit('cases')">进入用例与审核</button>
+    </div>
+   </section>
+   <section class="v2-subpanel" aria-label="执行通道与触发预览" data-testid="v2-execution-plan">
+    <h3>执行通道与触发预览</h3>
+    <p class="v2-notice">严格沙箱继续阻断原生表单提交和新窗口、拒绝凭据透传。接口独立执行不是原界面触发的通过。自有应用通道因执行器与独立隔离尚未核验而禁用。</p>
+    <p class="v2-muted">静态识别 {{profile.controls.filter(c=>c.trigger_kind==='NATIVE_SUBMIT').length}} 个原生触发候选，{{profile.controls.filter(c=>c.implicit_enter_candidate).length}} 个可能回车隐式提交控件。最终以真实操作前核对为准。</p>
+    <button class="button button-quiet" type="button" :disabled="planBusy" @click="loadPlanCases">{{casesLoaded?'刷新已批准用例':'选择已批准用例预览'}}</button>
+    <p v-if="casesLoaded&&!caseRows.length" class="v2-muted">当前无已批准的固定用例版本。</p>
+    <template v-if="caseRows.length">
+     <label>固定用例版本<select v-model="selectedCase"><option v-for="c in caseRows" :key="caseKey(c)" :value="caseKey(c)">{{c.title}} · v{{c.case_version}}</option></select></label>
+     <label>只读预览通道<select v-model="selectedLane"><option value="">按用例动作自动选择</option><option v-for="(label,key) in lanes" :key="key" :value="key">{{label}}</option></select></label>
+     <button class="button button-quiet" type="button" :disabled="planBusy||!selectedCase" @click="previewPlan">生成只读执行计划</button>
+    </template>
+    <p v-if="planProblem" class="v2-error" role="alert">{{planProblem}}</p>
+    <div v-if="plan" data-testid="v2-execution-plan-result">
+     <p><strong>{{lanes[plan.lane]||plan.lane}}</strong> · {{triggers[plan.trigger_kind]||plan.trigger_kind}}</p>
+     <p v-if="plan.block_reason" class="v2-notice">{{blockers[plan.block_reason]||plan.block_reason}}</p>
+     <p class="v2-muted">计划摘要 {{short(plan.plan_digest)}} · 策略摘要 {{short(plan.policy_digest)}} · {{plan.readiness}} · 未执行、未授予新权限。</p>
+     <ul class="v2-pathlist profile-list"><li v-for="step in plan.steps" :key="step.step_id">{{step.step_id}} · {{triggers[step.trigger_kind]||step.trigger_kind}}</li></ul>
     </div>
    </section>
    <details v-if="profile.setup.entry_candidates.length||profile.setup.port_candidates.length">
@@ -151,7 +228,7 @@ onUnmounted(()=>{++token;controller?.abort()})
      <li v-for="(form,index) in profile.forms" :key="index"><strong>{{form.test_id||'未设 test ID 的表单'}}</strong><small>{{anchor(form)}}</small>
       <small v-if="form.fields.length">{{form.fields.map(humanField).join('；')}}</small>
      </li>
-     <li v-for="(item,index) in profile.controls" :key="'control'+index"><strong>{{item.test_id}}</strong> · {{item.kind}}<small>{{anchor(item)}}</small></li>
+     <li v-for="(item,index) in profile.controls" :key="'control'+index"><strong>{{item.test_id}}</strong> · {{item.kind}}<small v-if="item.trigger_kind">{{triggers[item.trigger_kind]||item.trigger_kind}}<template v-if="item.implicit_enter_candidate"> · 回车可能触发原生提交</template><template v-if="item.action_override"> · 表单目标覆盖声明</template><template v-if="item.target_nonself"> · 非当前窗口声明</template></small><small>{{anchor(item)}}</small></li>
     </ul>
    </details>
    <details v-if="profile.dependencies.length||profile.data_models.length">

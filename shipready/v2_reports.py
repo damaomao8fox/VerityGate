@@ -24,6 +24,7 @@ _TERMINAL_COMPARABLE = {"PASS", "FAIL", "PARTIAL"}
 _STATUS = {"QUEUED", "RUNNING", "PASS", "FAIL", "PARTIAL", "BLOCKED", "UNVERIFIED", "CANCELLED"}
 _RUNTIME_SECTIONS = (
     ("coverage", "已批准需求与实测覆盖（独立证据，不是自动通过率）"),
+    ("verdict_ledger", "独立预期与结论账本（当前复核，不改写原运行）"),
     ("runtime_trace", "运行态 Trace（客户端实际观察、仅元数据）"),
     ("backend_trace", "服务自报 Span（非独立执行证明，默认关闭）"),
     ("api_coverage", "已批准 API 实际请求覆盖（HTTP 观察，不是业务 PASS）"),
@@ -83,6 +84,12 @@ def _coverage_summary(payload: dict[str, Any], run: dict[str, Any]) -> dict[str,
             case_budget -= 1
             observation_budget -= len(item["observation_refs"])
         result["rows"].append(entry)
+    progression=payload.get("progression")
+    if isinstance(progression,dict):
+        result["progression"]=_selected(progression,("schema","scope_mode","scope_digest","total","retired_excluded","stages","counts","incomplete","status","limitations"))
+        result["progression"]["rows"]=[_selected(row,("reference","status","incomplete","reason_codes"))
+            for row in _dict_rows(progression.get("rows"),128)]
+        truncated=truncated or len(progression.get("rows",[]))>128
     result["report_truncated"] = bool(truncated)
     return result
 
@@ -220,7 +227,7 @@ def _diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {
         "source": None, "impact": None, "analysis": [], "coverage": None,
         "runtime_trace": None, "backend_trace": None, "api_coverage": None, "trace_links": None,
-        "agent_analysis": [], "limitations": [],
+        "agent_analysis": [], "verdict_ledger":None, "limitations": [],
     }
     run_id = str(run["run_id"])
     if run.get("functional_status") not in _TERMINAL_COMPARABLE:
@@ -268,6 +275,23 @@ def _diagnostics(run: dict[str, Any]) -> dict[str, Any]:
         result["coverage"] = _coverage_summary(get_coverage(run["project_id"], run["revision"], run_id), run)
     except Exception:
         result["limitations"].append("需求覆盖暂不可用；不能据此宣称已验收全部需求。")
+    try:
+        from .verdict_ledger import project_ledger
+        ledger=run.get("verdict_ledger") or project_ledger(run)
+        _diagnostic_scope(ledger,run)
+        result["verdict_ledger"]=_selected(ledger,("schema","status","projection_kind","run_id","project_id","revision","scope_digest","recorded_at","limitations"))
+        result["verdict_ledger"]["entries"]=[]
+        budget=512
+        for row in _dict_rows(ledger.get("entries"),128):
+            entry=_selected(row,("case_id","case_version","requirement_id","requirement_version","rule_digest","manifest_digest","assertion_id","comparator_id",
+                "execution_status","assertion_status","evidence_status","reason_code","recorded_assertion_status","projection_id","prior_record_id"))
+            refs=_dict_rows(row.get("observation_refs"),budget)
+            entry["observation_refs"]=[_selected(ref,("run_id","case_id","case_version","assertion_id","step_id","seq","source_kind","evidence_id","evidence_digest","runtime_event_id","trace_evidence_id","trace_evidence_digest")) for ref in refs]
+            budget-=len(refs)
+            result["verdict_ledger"]["entries"].append(entry)
+        result["verdict_ledger"]["report_truncated"]=len(ledger.get("entries",[]))>128 or budget<=0
+    except Exception:
+        result["limitations"].append("独立预期账本暂不可用；不补造当前可裁决结论。")
     try:
         from .v2_runs import get_trace
         trace = get_trace(run_id)

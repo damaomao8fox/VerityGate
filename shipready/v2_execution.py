@@ -20,6 +20,7 @@ from typing import Any
 from .project_runner import _open_sandboxed_browser, _PERMISSIONS
 from .v2_common import new_id
 from .runtime_trace import TraceRun
+from .execution_plan import NATIVE, JS_CONTROL, UNKNOWN
 from .backend_trace_ingest import REQUEST_HEADER, RESPONSE_HEADER
 from .v2_projects import read_static_asset, snapshot_root, validate_service_url
 
@@ -218,32 +219,110 @@ async def _text_value(locator: Any) -> str:
         raise Issue("目标文本超出采集预算。", "UNVERIFIED")
     return value.strip()
 
-async def _guard_native_form_submit(locator: Any, timeout: int) -> None:
-    """Do not call a native associated submit button in the restricted page.
+_LIVE_CONTROL_POLICY = """(el) => {
+    // Inspect only the live DOM's structural semantics. Do not dispatch
+    // events, change the source/DOM or read values, names, URLs or text.
+    if (!el || !el.isConnected) return {connected:false};
+    const html = 'http://www.w3.org/1999/xhtml';
+    const direct = el.closest('button,input');
+    const label = el.closest('label');
+    const controls = [direct, label && label.control]
+        .filter((control, i, a) => control && a.indexOf(control) === i && control.namespaceURI === html);
+    const shapes = controls.map(control => {
+        const tag = control.tagName.toLowerCase();
+        const type = control.type;
+        const form = control.form;
+        const implicit = tag === 'input' && ['text','search','tel','url','email','password','date',
+                        'month','week','time','datetime-local','number'].includes(type) && !!form;
+        const native = !!form && ((tag === 'button' && type === 'submit') ||
+                                  (tag === 'input' && ['submit','image'].includes(type)));
+        return {tag, type, associated:!!form, native, implicit,
+                overridden:control.hasAttribute('formaction') || control.hasAttribute('formtarget') ||
+                           control.hasAttribute('formmethod'),
+                explicitForm:control.hasAttribute('form')};
+    });
+    const link = el.closest('a[href],area[href]');
+    const doc = el.ownerDocument;
+    const base = doc.querySelector('base[target]');
+    const linkTarget = link && (link.getAttribute('target') || (base && base.getAttribute('target')) || '');
+    return {connected:true, controls:shapes,
+            popup:!!linkTarget && linkTarget.toLowerCase() !== '_self',
+            native:shapes.some(x => x.native),
+            nonNativeButton:shapes.some(x => ['button','input'].includes(x.tag) && x.type === 'button')};
+}"""
 
-    Our CSP denies native forms; even an application's submit listener can
-    fail to run under that restriction. A click on such a control is not a
-    valid business observation. Conservatively distinguish explicit
-    type=button JS controls (allowed) from native submission (blocked).
-    Do not dispatch a synthetic submit event or weaken the sandbox.
-    """
+
+def _native_block() -> Issue:
+    return Issue("安全沙箱禁止原生表单提交；无法验证该操作的业务结果，请使用授权隔离服务的接口用例或可独立验证的非提交控件。", "BLOCKED")
+
+
+async def _guard_native_form_submit(locator: Any, timeout: int) -> dict:
+    """Classify the actual associated DOM control without ever triggering it."""
     try:
-        native_submit = await locator.evaluate("""(el) => {
-            const label = el.closest('label');
-            const control = el.closest('button,input') || (label && label.control);
-            if (!control || control.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !control.form) return false;
-            return (control.tagName === 'BUTTON' && control.type === 'submit') ||
-                   (control.tagName === 'INPUT' && ['submit', 'image'].includes(control.type));
-        }""", timeout=timeout)
+        # Compatible with Locator and a pinned ElementHandle. Use the caller's
+        # budget rather than reading arbitrary source or evaluating app code.
+        shape = await asyncio.wait_for(locator.evaluate(_LIVE_CONTROL_POLICY),timeout=max(.05,timeout/1000))
     except Exception:
         raise Issue("无法确认点击目标是否需要受限的原生表单提交。", "UNVERIFIED") from None
-    if native_submit is True:
-        raise Issue("安全沙箱禁止原生表单提交；无法验证该操作的业务结果，请使用授权隔离服务的接口用例或可独立验证的非提交控件。", "BLOCKED")
+    if not isinstance(shape,dict) or shape.get("connected") is not True:
+        raise Issue("目标在执行前失效，无法安全确认原有触发。","BLOCKED")
+    if shape.get("native") is True:
+        raise _native_block()
+    if shape.get("popup") is True:
+        raise Issue("当前登记执行器不支持新窗口目标；未执行此点击。","BLOCKED")
+    return shape
+
+
+async def _guarded_click(locator: Any, timeout: int, state: dict) -> None:
+    # Pin the checked element so Playwright cannot silently re-resolve a
+    # replacement button after its original control/source semantics changed.
+    try:
+        handle=await locator.element_handle(timeout=timeout)
+    except Exception:
+        raise Issue("目标在执行前失效，无法安全确认原有触发。","BLOCKED") from None
+    if handle is None:
+        raise Issue("目标在执行前失效，无法安全确认原有触发。","BLOCKED")
+    try:
+        before=await _guard_native_form_submit(handle,timeout)
+        # Trial is only an actionability check; no mouse click/submit occurs.
+        await handle.click(timeout=timeout,trial=True)
+        after=await _guard_native_form_submit(handle,timeout)
+        if before!=after:
+            raise Issue("点击目标的原生触发条件在操作前发生变化。","BLOCKED")
+        state["trigger_detail"]={"trigger_kind":JS_CONTROL if after.get("nonNativeButton") else UNKNOWN,
+                                   "actual_control_checked":True,"actual_click_completed":False,
+                                   "native_submission_executed":False}
+        await handle.click(timeout=timeout)
+        state["trigger_detail"]["actual_click_completed"]=True
+        # CSP and sandbox remain authoritative. Browser-originated diagnostic
+        # events can arrive during/after the actual action; a denied attempt
+        # cannot establish the expected business behavior.
+        if state.get("native_form_blocked"):
+            raise _native_block()
+        if state.get("new_page_blocked"):
+            raise Issue("点击尝试打开未支持的新窗口。","BLOCKED")
+    finally:
+        try:await handle.dispose()
+        except Exception:pass
+
+
+def _explicit_operation(state: dict) -> dict:
+    op=state.get("operation_id")
+    return {"operation_id":op} if isinstance(op,str) else {}
+
+
+def _check_strict_event_policy(state: dict) -> None:
+    if state.get("native_form_blocked"):
+        raise _native_block()
+    if state.get("new_page_blocked"):
+        raise Issue("操作尝试打开未支持的新窗口；不能核验结果。","BLOCKED")
 
 async def _step(page: Any, step: dict, revision: dict, state: dict) -> Any:
     action, target, value = step["action"], step.get("target"), step.get("value")
     timeout = step.get("timeout_ms", 2000)
     trace=state.get("runtime_trace")
+    if action in {"press","enter","submit"}:
+        raise Issue("安全沙箱不支持原生提交或隐式回车触发；未执行此动作。","BLOCKED")
     if action=="wait_requests":
         if trace is None:raise Issue("运行时追踪不可用，无法核验请求完成条件。","UNVERIFIED")
         path=value["path"]
@@ -281,7 +360,7 @@ async def _step(page: Any, step: dict, revision: dict, state: dict) -> Any:
         request_meta=None
         try:
             validate_service_url(revision,url,step["method"])
-            if trace:request_meta=trace.new_request(step["method"],url,True,source="api_step")
+            if trace:request_meta=trace.new_request(step["method"],url,True,source="api_step",**_explicit_operation(state))
             response = await _service_request(revision, url, step["method"], body, {"content-type": "application/json"},
                                               trace=trace,request_meta=request_meta)
             if trace:
@@ -294,7 +373,7 @@ async def _step(page: Any, step: dict, revision: dict, state: dict) -> Any:
             raise
         except Exception:
             if trace:
-                if not request_meta:request_meta=trace.new_request(step["method"],url,False,source="api_step")
+                if not request_meta:request_meta=trace.new_request(step["method"],url,False,source="api_step",**_explicit_operation(state))
                 trace.request_event(request_meta,"api_failed",summary="API step not authorized or failed; no raw data stored.")
             raise Issue("接口请求不符合登记服务授权范围。", "BLOCKED") from None
         parsed = None
@@ -334,8 +413,7 @@ async def _step(page: Any, step: dict, revision: dict, state: dict) -> Any:
             await loc.select_option(value=value, timeout=timeout)
             return {"completed": True}
         if action == "click":
-            await _guard_native_form_submit(loc, timeout)
-            await loc.click(timeout=timeout)
+            await _guarded_click(loc,timeout,state)
             if state["blocked_navigation"]:
                 raise Issue("点击后试图离开登记范围。", "UNVERIFIED")
             return {"completed": True}
@@ -366,11 +444,10 @@ async def _step(page: Any, step: dict, revision: dict, state: dict) -> Any:
                 raise Issue("表格超过采集预算。", "UNVERIFIED")
             return {"rows": result["rows"]}
         if action == "download":
-            await _guard_native_form_submit(loc, timeout)
             state["csv"] = None
             state["csv_meta"] = {}
             async with page.expect_download(timeout=timeout) as info:
-                await loc.click(timeout=timeout)
+                await _guarded_click(loc,timeout,state)
             download = await info.value
             path = await download.path()
             if path.stat().st_size > _MAX_DOWNLOAD:
@@ -556,7 +633,9 @@ async def _run_plan(page: Any, revision: dict, case: dict, run_id: str, director
         details = {}
         measured=False
         try:
+            _check_strict_event_policy(state)
             actual, details = await _assert(page, a, state)
+            _check_strict_event_policy(state)
             status = "PASS" if _matches(a, actual) else "FAIL"
             measured=True
             # Preserve actual read time BEFORE screenshot/evidence IO; a late
@@ -566,7 +645,7 @@ async def _run_plan(page: Any, revision: dict, case: dict, run_id: str, director
                            observation_ids=[a["assertion_id"]],assertion_kind=a["kind"],
                            target_type="test_id" if "test_id" in a["target"] else "role_name",
                            summary="Approved assertion target read at measurement time; evidence follows separately.",
-                           **trace.value(actual))
+                           **_explicit_operation(state), **trace.value(actual))
         except Issue as exc:
             actual, status = str(exc), exc.status
             if a["kind"].startswith("api_") and state.get("api"):
@@ -589,7 +668,8 @@ async def _run_plan(page: Any, revision: dict, case: dict, run_id: str, director
                 shown=trace.value(actual) if a.get("target") and not a["kind"].startswith("api_") else {"value_available":False}
                 extra.update(shown)
             trace.emit("assertion",step_id=step_id,status=obs["status"],
-                       summary="Deterministic assertion observation; non-allowlisted data withheld.",**extra)
+                       summary="Deterministic assertion observation; non-allowlisted data withheld.",
+                       **_explicit_operation(state),**extra)
 
     steps = case["steps"]
     # API-only cases never need to load an unrelated page.
@@ -604,12 +684,22 @@ async def _run_plan(page: Any, revision: dict, case: dict, run_id: str, director
     last_step = None
     for step in steps:
         last_step = step["step_id"]
+        state["operation_id"]=None
+        state.pop("trigger_detail",None)
         if trace:
             trace.current_step=last_step
-            trace.emit("step_start",summary="Approved browser/API step began.",action=step["action"])
+            # Role04 assigns an actual opaque controller operation ID. Older
+            # runtime_trace installations retain the original step behavior.
+            if hasattr(trace,"begin_operation"):
+                try:state["operation_id"]=trace.begin_operation()
+                except Exception:pass
+            trace.emit("step_start",summary="Approved browser/API step began.",action=step["action"],
+                       **_explicit_operation(state))
         a = {"assertion_id": "step:"+last_step, "kind": "step", "target": step.get("target"), "expected": step["action"]}
         try:
+            _check_strict_event_policy(state)
             actual = await _step(page, step, revision, state)
+            _check_strict_event_policy(state)
             status = "OBSERVED"
         except Issue as exc:
             actual, status = str(exc), exc.status
@@ -618,22 +708,26 @@ async def _run_plan(page: Any, revision: dict, case: dict, run_id: str, director
             actual, status = "步骤无法完成（"+type(exc).__name__+"）。", "UNVERIFIED"
             halted = True
         obs = _observation(run_id, revision, case, a, actual, status, last_step)
-        evidence.extend(await _capture(page, directory, obs, state, {"action": step["action"]},
+        details={"action":step["action"]}
+        if state.get("trigger_detail"):details["trigger_guard"]=state["trigger_detail"]
+        evidence.extend(await _capture(page, directory, obs, state, details,
                                        visual=halted and step["action"]!="api",
                                        api_evidence=step["action"]=="api" and state.get("api") is not None))
         observations.append(obs)
         if trace:
             trace.emit("step_end",status=obs["status"],summary="Approved execution step ended.",
                        action=step["action"],assertion_id=obs["assertion_id"],observation_ids=[obs["assertion_id"]],
-                       observation_evidence_ids=list(obs["evidence_ids"]))
+                       observation_evidence_ids=list(obs["evidence_ids"]),**_explicit_operation(state))
         if halted:
             if trace:trace.current_step=None
+            state["operation_id"]=None
             break
         for assertion in case["assertions"]:
             if assertion.get("step_id") == last_step:
                 await evaluate(assertion, last_step)
                 attempted.add(assertion["assertion_id"])
         if trace:trace.current_step=None
+        state["operation_id"]=None
     for a in case["assertions"]:
         if a["assertion_id"] in attempted:
             continue
@@ -672,7 +766,23 @@ async def run_case(browser: Any, revision: dict, case: dict, run_id: str, direct
     observations, evidence = [], []
     try:
         page = await context.new_page()
+        if trace and hasattr(trace,"select_page"):
+            try:trace.select_page(page)
+            except Exception:pass
         page.set_default_timeout(2000)
+        # No DOM/source instrumentation. Treat a browser's blocked form
+        # submission diagnostic as a conservative limitation, not as PASS or
+        # proof of actual native execution. Never retain raw log contents here.
+        def strict_console(message):
+            try:
+                if message.type not in {"error","warning"}:return
+                text=message.text.casefold()
+                if (("blocked form submission" in text or "form submission" in text)
+                     and ("allow-forms" in text or "sandbox" in text)) or (
+                        "form-action" in text and ("refused" in text or "violates" in text)):
+                    state["native_form_blocked"]=True
+            except Exception:pass
+        page.on("console",strict_console)
         origin = _origin(_service_url(revision, None)) if service else _ORIGIN
 
         def authorized(req):
@@ -748,6 +858,10 @@ async def run_case(browser: Any, revision: dict, case: dict, run_id: str, direct
         async def route_websocket(ws: Any) -> None:
             await ws.close(code=1008, reason="Only registered HTTP resources are available")
         async def close_popup(popup: Any) -> None:
+            state["new_page_blocked"]=True
+            if trace and hasattr(trace,"observe_page"):
+                try:trace.observe_page(popup)
+                except Exception:pass
             await popup.close()
         if not hasattr(context, "route_web_socket"):
             return blocked_case(run_id, revision, case, "Playwright 缺少离线 WebSocket 隔离。")

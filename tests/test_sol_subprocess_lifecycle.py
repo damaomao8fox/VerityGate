@@ -31,6 +31,23 @@ class SubprocessLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out.splitlines(),[b"absent",b"synthetic approved data"])
         self.assertEqual(err,b"")
 
+    async def test_actual_controlled_process_events_distinct_from_model_evidence(self):
+        # This is Python, NOT a provider invocation. Only the process lifecycle
+        # can be observed; no assertion about a model identity or inference.
+        events=[]
+        def observe(kind,**data):events.append((kind,data))
+        with tempfile.TemporaryDirectory() as folder:
+            code,_,_=await sol._run_cli(self.settings,("-c","pass"),folder=folder,timeout=5,on_event=observe)
+            self.assertEqual(code,0)
+            self.assertEqual([kind for kind,_ in events],["process_started","process_exited"])
+            self.assertEqual(events[1][1]["evidence"]["process_exit_code"],0)
+            events.clear()
+            with self.assertRaises(sol.SolError):
+                await sol._run_cli(self.settings,("-c","import time; time.sleep(60)"),
+                                   folder=folder,timeout=.25,on_event=observe)
+            self.assertEqual([kind for kind,_ in events],["process_started","process_exited"])
+            self.assertNotEqual(events[1][1]["evidence"]["process_exit_code"],0)
+
     async def test_runaway_diagnostics_stops_subprocess_without_raw_stderr(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(sol.SolError) as exc:

@@ -184,8 +184,9 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             (d / "broken.png").write_bytes(b"invalid")
             (d / "ok.png").write_bytes(_PNG)
             (d / "data.csv").write_bytes(b"a,b\n")
-            (d / "linked.png").symlink_to(d / "ok.png")
-            for name in ["missing.png", "broken.png", "../ok.png", "data.csv", "linked.png"]:
+            # Run all ordinary negative controls in every environment even
+            # when the final real link creation is disallowed by host policy.
+            for name in ["missing.png", "broken.png", "../ok.png", "data.csv"]:
                 with self.subTest(name=name):
                     cases = verify_observations(
                         ["export_csv"], [{"id": "export_csv", "status": "PASS", "evidence": [name], "actual": "A measured observation"}], d
@@ -196,6 +197,16 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(verdict_for(cases), "FAIL")
             self.assertEqual(cases[0]["evidence"], ["ok.png", "data.csv"])
+            # Keep the original real symlink assertion. If the platform does
+            # not permit creating it (e.g. WinError 1314), qualification is
+            # explicitly incomplete rather than substituting a mocked link.
+            (d / "linked.png").symlink_to(d / "ok.png")
+            with self.subTest(name="linked.png"):
+                cases = verify_observations(
+                    ["export_csv"], [{"id": "export_csv", "status": "PASS", "evidence": ["linked.png"],
+                                      "actual": "A measured observation"}], d
+                )
+                self.assertEqual(verdict_for(cases), "UNVERIFIED")
 
 
 if __name__ == "__main__":

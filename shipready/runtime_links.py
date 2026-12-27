@@ -14,6 +14,7 @@ from typing import Any
 from .source_index import SourceIndex, stable_id, digest
 from .source_routes import _METHODS, _path, _pattern, _matches, route_catalogue
 from .impact import case_targets
+from .source_graph import route_target
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z", re.ASCII)
 _HASH = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
@@ -384,6 +385,135 @@ def _backend_relations(events,run,case_map,trace,verified,request_valid,backend_
     return relations,list(dict.fromkeys(unknowns)),summary
 
 
+_REPEAT_ASSERTIONS = frozenset({"repeated_submission","row_count","api_field","api_status"})
+_MUTATION_VERBS = frozenset({"POST","PUT","PATCH","DELETE"})
+
+
+def _repeat_anchors(index,run,case_map,events,relations,links,obs_map,verified,truncated,missing_cases,service_prefix):
+    """Derive exact repeated *observations*, never business operation identity.
+
+    Only same-case, same-clock trace sequence and sealed completion/failure
+    observations may enter the anchor. No payload, hidden state or self-report
+    is assumed to identify the same business intent or actual write.
+    """
+    if truncated:
+        return [],["追踪截断；不以缺失事件推断重复操作或唯一写入候选。"]
+    by_event={e["event_id"]:e for e in events}
+    registrations=defaultdict(list)
+    for b in index.action_bindings:
+        if b.get("event")=="click" and b.get("handler_ref_id") in index.symbols:
+            registrations[b["target"]].append(b)
+    result=[];issues=[]
+    for assertion in events:
+        if assertion.get("kind")!="assertion" or assertion.get("status")!="FAIL":
+            continue
+        obs=_event_observation(assertion,obs_map,verified)
+        if not obs or obs.get("kind") not in _REPEAT_ASSERTIONS or assertion["case_id"] in missing_cases:
+            continue
+        cid=assertion["case_id"];case=case_map[cid];seq=assertion["seq"]
+        prior=[e for e in events if e["case_id"]==cid and e["seq"]<seq]
+        navigation_seqs=[e["seq"] for e in prior if e.get("kind")=="step_start" and
+                         e.get("action") in {"open","reload","login","logout","switch_page","switch_role"}]
+        actions=defaultdict(list)
+        steps={s["step_id"]:s for s in case["steps"]}
+        for end in prior:
+            if end.get("kind")!="step_end" or end.get("action")!="click" or end.get("status")!="OBSERVED":
+                continue
+            step=steps.get(end.get("step_id"),{})
+            target=_target_id(step.get("target"))
+            measured=_event_observation(end,obs_map,verified)
+            starts=[e for e in prior if e.get("kind")=="step_start" and e.get("step_id")==end.get("step_id") and
+                    e.get("action")=="click" and e["seq"]<end["seq"]]
+            if (step.get("action")!="click" or not target or measured is None or
+                    measured.get("kind")!="step" or measured.get("target")!=step["target"] or
+                    not isinstance(measured.get("actual"),dict) or set(measured["actual"])!={"completed"} or
+                    measured["actual"]["completed"] is not True or measured.get("expected")!="click" or
+                    len(starts)!=1):
+                continue
+            phase=sum(n<starts[0]["seq"] for n in navigation_seqs)
+            actions[target,phase].append((starts[0],end))
+        def record(kind,ref_ids,event_rows,link_ids,binding_ids,ambiguous,**meta):
+            if not ref_ids:
+                return
+            ordered=sorted(set(ref_ids))
+            evidence=sorted({eid for e in [*event_rows,assertion] for eid in _event_evidence(e,verified)})
+            if not evidence or len(ordered)>12:
+                issues.append("重复操作的候选源或证据超过关联预算，保留未知。")
+                return
+            result.append({
+                "anchor_id":stable_id("repeat",index.project_id,index.revision,cid,assertion["event_id"],
+                                      kind,[e["event_id"] for e in event_rows],ordered),
+                "run_id":run["run_id"],"project_id":index.project_id,"revision":index.revision,
+                "case_id":cid,"case_version":assertion["case_version"],"assertion_id":obs["assertion_id"],
+                "kind":kind,"source_ref_ids":ordered,"event_ids":[e["event_id"] for e in event_rows],
+                "assertion_event_id":assertion["event_id"],"trace_link_ids":sorted(set(link_ids)),
+                "binding_ids":sorted(set(binding_ids)),"evidence_ids":evidence,"ambiguous":ambiguous,
+                "basis":"client_observed_repetition_static_candidate","candidate_only":True,
+                "coverage_confirmed":False,"backend_execution":"unknown","actual_write_confirmed":False,
+                "unknown_reason":"同一操作目标/方法与路径重复且发生在失败前；不证明相同业务意图、实际执行体或写入因果。",
+                **meta})
+        for (target,_phase),rows in actions.items():
+            if len({end["step_id"] for _,end in rows})<2 or len(rows)>12:
+                continue
+            bindings=registrations.get(target,[])
+            if not bindings:
+                issues.append("已核验重复点击缺少明确静态事件处理函数；未按文件名猜测。")
+                continue
+            ids={b["handler_ref_id"] for b in bindings}
+            # More than one registration for a target is not a unique
+            # handler even if all registrations use the same function.
+            record("repeated_observed_click",ids,[e for pair in rows for e in pair],[],
+                   [b["binding_id"] for b in bindings],len(bindings)>1,
+                   target_kind="test_id", target=target, request_ids=[])
+        groups=defaultdict(list)
+        for rel in relations:
+            if rel.get("kind") not in {"request_response_sequence","response_after_step_change"} or rel.get("case_id")!=cid or rel.get("blocked_or_redirected"):
+                continue
+            start=by_event.get(rel.get("request_event_id"));end=by_event.get(rel.get("response_event_id"))
+            if not start or not end or not start["seq"]<end["seq"]<seq or 300<=rel.get("status",0)<400:
+                continue
+            complete_kind="api_finished" if start.get("source")=="api_step" else "request_finished"
+            complete=[e for e in prior if e.get("kind")==complete_kind and e.get("request_id")==start.get("request_id") and
+                      end["seq"]<e["seq"] and all(e.get(k)==start.get(k) for k in ("source","step_id","method","path"))]
+            if len(complete)!=1 or (type(complete[0].get("status")) is int and complete[0]["status"]!=rel.get("status")):
+                continue
+            method=start.get("method");path=_path(start.get("path"))
+            if path is None or method not in _MUTATION_VERBS:
+                continue
+            if start.get("source")=="api_step":
+                step=steps.get(start.get("step_id"),{})
+                if step.get("action")!="api" or route_target(step.get("method"),step.get("path"),service_prefix)!=route_target(method,path):
+                    continue
+            elif start.get("source")=="browser":
+                if start.get("resource_type") not in {"xhr","fetch"}:
+                    continue
+            else:
+                continue
+            groups[method,path].append((start,end,complete[0]))
+        for (method,path),rows in groups.items():
+            request_ids={start.get("request_id") for start,_,_ in rows}
+            if len(request_ids)<2 or len(rows)>12:
+                continue
+            response_events={end["event_id"] for _,end,_ in rows}
+            candidates=[l for l in links if l.get("event_id") in response_events and
+                l.get("request_id") in request_ids and l.get("kind")=="http_route_candidate" and
+                l.get("route_contract",{}).get("mount_static") is True]
+            if not candidates:
+                issues.append("已核验重复 HTTP 请求缺少明确静态挂载；未猜测写入函数。")
+                continue
+            ids={l["source_ref_id"] for l in candidates}
+            if {l["request_id"] for l in candidates}!=request_ids:
+                issues.append("重复 HTTP 请求只有部分关联到静态路由，未猜测完整写入链。")
+                continue
+            record("repeated_completed_mutation_requests",ids,[e for pair in rows for e in pair],
+                   [l["link_id"] for l in candidates],[],len(ids)!=1,
+                   target_kind="http_method_path",method=method,path=path,request_ids=sorted(request_ids))
+    if len(result)>40:
+        issues.append("重复操作关联达到预算，未作候选排序。")
+        return [],issues
+    return result,list(dict.fromkeys(issues))
+
+
 def build_trace_links(index:SourceIndex, run:dict, cases:list[dict], trace:dict, *, verified_evidence_ids:set[str],
                       backend_trace_authorized:bool=False, service_prefix:str="/")->dict:
     """Create source candidates from a server-validated trace view.
@@ -394,7 +524,7 @@ def build_trace_links(index:SourceIndex, run:dict, cases:list[dict], trace:dict,
     """
     unknowns=[]
     result={"run_id":run.get("run_id"),"project_id":index.project_id,"revision":index.revision,
-            "source_binding":index.source_binding,"links":[],"runtime_relations":[],
+            "source_binding":index.source_binding,"links":[],"runtime_relations":[],"repeat_anchors":[],
             "unknowns":unknowns,"candidate_only":True,"coverage_confirmed":False,
             "backend_execution":"unknown","trace_truncated":False,"missing_case_ids":[]}
     if any(trace.get(k)!=run.get(k) for k in ("run_id","project_id","revision")) or \
@@ -560,5 +690,11 @@ def build_trace_links(index:SourceIndex, run:dict, cases:list[dict], trace:dict,
     if ambiguous:unknowns.append("存在静态同路径/同目标的多符号候选，不能确定实际调用。")
     if len(links)>=_MAX_LINKS:unknowns.append("运行时源码链接达到预算；候选列表不完整。")
     result["links"]=links
+    # A service-provided span never becomes an execution assertion or a
+    # source-ranking anchor. The repeat path uses client trace identity only.
+    anchors,issues=_repeat_anchors(index,run,case_map,events,relations,links,obs_map,verified_evidence_ids,
+                                  result["trace_truncated"],set(result["missing_case_ids"]),service_prefix)
+    result["repeat_anchors"]=anchors
+    unknowns.extend(issues)
     result["unknowns"]=list(dict.fromkeys(unknowns))[:80]
     return result

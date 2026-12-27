@@ -3,6 +3,10 @@ from __future__ import annotations
 import argparse
 from importlib.metadata import PackageNotFoundError, version
 import json
+import http.client
+import http.server
+import secrets
+from threading import Thread
 import os
 import platform
 from pathlib import Path
@@ -116,26 +120,67 @@ def _port(port: int | None) -> dict[str, Any]:
     except OSError:
         return _item("loopback_port", "BLOCKED", "LOOPBACK_BIND_UNAVAILABLE")
 
-def inspect_environment(*, root: Path = ROOT, directory: Path | None = None, probe: bool = False, port: int | None = None) -> dict[str, Any]:
+def _http_loopback(enabled: bool) -> dict[str, Any]:
+    if not enabled:
+        return _item("loopback_http", "UNKNOWN", "EXPLICIT_HTTP_PROBE_NOT_RUN")
+    # This uses only one disposable local HTTP server and a random challenge;
+    # no user project, service, proxy, model or external network is contacted.
+    token = secrets.token_urlsafe(24).encode("ascii")
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/_shipready-local-check":
+                self.send_error(404); return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(token)))
+            self.end_headers()
+            self.wfile.write(token)
+        def log_message(self, *_):
+            pass
+    try:
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.timeout = 2
+            worker = Thread(target=server.handle_request, daemon=True)
+            worker.start()
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            valid = False
+            try:
+                conn.request("GET", "/_shipready-local-check")
+                reply = conn.getresponse()
+                valid = reply.status == 200 and reply.read(len(token)+1) == token
+            finally:
+                conn.close()
+                worker.join(timeout=3)
+            if worker.is_alive() or not valid:
+                return _item("loopback_http", "BLOCKED", "LOCAL_HTTP_CHALLENGE_FAILED")
+        return _item("loopback_http", "PASS", "LOCAL_HTTP_CHALLENGE_OK", capability="single_process_only")
+    except (OSError, http.client.HTTPException):
+        return _item("loopback_http", "BLOCKED", "LOCAL_HTTP_UNAVAILABLE")
+
+
+def inspect_environment(*, root: Path = ROOT, directory: Path | None = None, probe: bool = False, port: int | None = None,
+                        probe_loopback_http: bool = False) -> dict[str, Any]:
     checks = [
         _item("python", "PASS" if sys.version_info[:2] == (3, 12) else "BLOCKED", "PYTHON_3_12_REQUIRED", version=platform.python_version()),
         _pins(root), _node(probe),
         _item("frontend_build", "PASS" if (root / "frontend/dist/index.html").is_file() else "BLOCKED",
               "INDEX_PRESENT" if (root / "frontend/dist/index.html").is_file() else "BUILD_INDEX_MISSING"),
         _browser(probe), _data(directory or data_dir(), probe), _port(port if probe else None),
+        _http_loopback(bool(probe and probe_loopback_http)),
         _item("model_connectivity", "UNKNOWN", "NO_NETWORK_OR_MODEL_PROBE"),
     ]
     return {"schema_version": 1, "checked_at": utc_now(), "platform": platform.system(),
-            "probe_level": "explicit_local" if probe else "read_only", "network_probe_performed": False,
+            "probe_level": "explicit_local" if probe else "read_only",
+            "network_probe_performed": bool(probe and probe_loopback_http), "external_network_probe_performed": False,
             "checks": checks}
 
 def main() -> int:
     cli = argparse.ArgumentParser(description="Local diagnostics, with no model or external connection.")
     cli.add_argument("--probe", action="store_true", help="Run sandboxed browser, node version, and temporary data file checks.")
     cli.add_argument("--port", type=int, default=None, help="Optional isolated loopback bind check (0 = ephemeral).")
+    cli.add_argument("--http", action="store_true", help="Explicit disposable loopback HTTP challenge, not a full process lifecycle test.")
     cli.add_argument("--data-dir", type=Path, default=None, help="Existing data directory. For explicit probes, prefer a disposable directory.")
     args = cli.parse_args()
-    report = inspect_environment(directory=args.data_dir, probe=args.probe, port=args.port)
+    report = inspect_environment(directory=args.data_dir, probe=args.probe, port=args.port, probe_loopback_http=args.http)
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 1 if any(item["status"] == "BLOCKED" for item in report["checks"]) else 0
 if __name__ == "__main__":

@@ -8,11 +8,15 @@ type Route = {route_id:string; method:string; path_template:string; framework:st
   handler_ref_id:string; declaration_path:string; declaration_line:number; declaration_snippet_hash:string}
 type Edge = {edge_id:string; from_ref_id:string; to_ref_id:string; relation:string; line:number;
   route_pattern?:string; method?:string; ambiguous?:boolean}
+type ActionBinding = {binding_id:string; target:string; event:string; handler_ref_id:string;
+  declaration_path:string; declaration_line:number; declaration_file_sha256:string|null; candidate_only:boolean}
+type RenameCandidate = {before_path:string; after_path:string; source_digest:string; git_commit_verified:boolean}
 type Graph = {project_id:string; revision:string; source_binding:string; status:'INDEXED'|'PARTIAL'|'UNKNOWN';
   indexed_symbol_count:number; edge_count:number; route_count:number;
   nodes:Node[]; routes:Route[]; edges:Edge[]; unknowns:string[]; limitations:string[];
+  action_bindings?:ActionBinding[]; action_binding_count?:number;
   revision_diff?:{from_revision:string; added:string[]; changed:string[]; deleted:string[]; truncated:boolean;
-    changed_refs:Node[]; unknowns:string[]; git_commit_verified:boolean}|null}
+    changed_refs:Node[]; unknowns:string[]; git_commit_verified:boolean; rename_candidates?:RenameCandidate[]}|null}
 const props=defineProps<{project:ProjectRevision}>()
 const graph=ref<Graph|null>(null), loading=ref(false), failure=ref('')
 let generation=0
@@ -22,6 +26,7 @@ watch(()=>[props.project.project_id,props.project.revision],()=>{
 onBeforeUnmount(()=>{generation++})
 const symbols=computed(()=>new Map((graph.value?.nodes||[]).map(node=>[node.ref_id,node])))
 const httpEdges=computed(()=>graph.value?.edges.filter(edge=>edge.relation==='http_contract_candidate').slice(0,6)||[])
+const receiverEdges=computed(()=>graph.value?.edges.filter(edge=>['constructed_receiver_call','import_alias_call'].includes(edge.relation)).slice(0,8)||[])
 const unknowns=computed(()=>[...new Set([...(graph.value?.unknowns||[]),...(graph.value?.revision_diff?.unknowns||[])])])
 const statusLabel=(status:string)=>status==='INDEXED'?'已建立索引':status==='PARTIAL'?'部分索引':'未知'
 async function load(){
@@ -75,11 +80,34 @@ async function load(){
           </li>
         </ul>
       </details>
+      <details v-if="graph.action_bindings?.length">
+        <summary>{{graph.action_binding_count??graph.action_bindings.length}} 个静态操作绑定候选（非执行记录）</summary>
+        <ul>
+          <li v-for="item in graph.action_bindings.slice(0,8)" :key="item.binding_id">
+            {{item.event}} · {{item.target}} → {{symbols.get(item.handler_ref_id)?.symbol||'未知函数'}}
+            <div class="v2-muted">{{item.declaration_path}}:{{item.declaration_line}}</div>
+          </li>
+        </ul>
+      </details>
+      <details v-if="receiverEdges.length">
+        <summary>显式接收者和导入别名的静态调用候选</summary>
+        <p class="v2-muted">按可核验导入与构造关系索引；不证明服务调度、实际写入或依赖注入结果。</p>
+        <ul>
+          <li v-for="edge in receiverEdges" :key="edge.edge_id">
+            {{symbols.get(edge.from_ref_id)?.symbol}} → {{symbols.get(edge.to_ref_id)?.path}} / {{symbols.get(edge.to_ref_id)?.symbol}}
+          </li>
+        </ul>
+      </details>
       <details v-if="graph.revision_diff">
         <summary>与父快照 {{short(graph.revision_diff.from_revision)}} 的内容差异</summary>
         <p>{{graph.revision_diff.added.length}} 新增 · {{graph.revision_diff.changed.length}} 修改 ·
           {{graph.revision_diff.deleted.length}} 删除<span v-if="graph.revision_diff.truncated">（部分结果）</span></p>
         <p class="v2-muted">基于双方文件 SHA‑256；未核实外部 Git 提交。</p>
+        <ul v-if="graph.revision_diff.rename_candidates?.length">
+          <li v-for="item in graph.revision_diff.rename_candidates.slice(0,6)" :key="item.before_path">
+            相同内容移动候选：{{item.before_path}} → {{item.after_path}}（路径变更仍需回归）
+          </li>
+        </ul>
         <ul>
           <li v-for="item in graph.revision_diff.changed_refs.slice(0,8)" :key="item.ref_id">
             {{item.path}}:{{item.start_line}}–{{item.end_line}} · {{item.symbol}}

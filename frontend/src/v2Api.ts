@@ -107,10 +107,24 @@ export interface RunCase {
   limitation?: string; evidence_ids?: string[]; requirement_refs?: unknown[]
 }
 export interface RunEvent { seq: number; type: string; ts: string; message: string; status?: string }
+export interface ExecutionPlan {
+  schema: string; project_id: string; revision: string; case_id: string; case_version: number
+  target_digest: string; policy_digest: string; plan_digest: string; lane: string; trigger_kind: string
+  role_ref?: string | null; allowed_origin_ids: string[]; state_scope: string; expires_at: string
+  block_reason?: string | null; readiness: string; trigger_observed: boolean; owner_executor_verified: boolean
+}
+export interface VerdictEntry {
+  case_id: string; case_version: number; assertion_id: string; requirement_id?: string | null
+  execution_status: string; assertion_status: string; evidence_status: string; reason_code: string
+}
+export interface VerdictLedger {
+  schema: string; status: string; entries: VerdictEntry[]; scope_digest?: string; limitations?: string[]
+}
 export interface Run {
   run_id: string; project_id: string; revision: string; functional_status: string; status: string
   created_at: string; finished_at?: string | null; recorded_status?: string; source_binding?: string
   cases: RunCase[]; observations: Observation[]; evidence: Evidence[]; events: RunEvent[]; planned_cases?: RunCase[]
+  execution_plans?: ExecutionPlan[]; verdict_ledger?: VerdictLedger
 }
 export interface SourceRef {
   ref_id: string; path: string; symbol: string; start_line: number; end_line: number

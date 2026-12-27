@@ -1,6 +1,8 @@
 """Synthetic Agent work-order tests. No external model or CLI invocation."""
 from __future__ import annotations
 
+from contextlib import closing
+
 import base64
 import json
 import os
@@ -82,7 +84,7 @@ class WorkOrders(unittest.TestCase):
             self.assertNotIn(k,data)
         self.call("POST",BASE+"/jobs/"+jid+"/claim",{"claim_capability":j["claim_capability"],"worker_label":"qa"},409)
         self.call("POST",BASE+"/jobs/"+jid+"/submit",{"lease_capability":"x"*43,"worker_model":MODEL,"output":ANSWER},403)
-        with connect() as db:
+        with closing(connect()) as db, db:
             row=db.execute("SELECT * FROM v2_agent_analysis_jobs WHERE job_id=?",(jid,)).fetchone()
             self.assertNotEqual(row["lease_hash"],c["lease_capability"])
             self.assertNotIn("synthetic-secret",row["request_json"])
@@ -94,7 +96,7 @@ class WorkOrders(unittest.TestCase):
         self.assertIsNone(done["inference_ms"]);self.assertIsNone(done["input_tokens"])
         self.submit(j,c,status=409)
         self.assertEqual(self.call("GET",BASE+"/jobs?project_id=p2"),[])
-        with connect() as db:
+        with closing(connect()) as db, db:
             row=db.execute("SELECT * FROM v2_agent_analysis_jobs WHERE job_id=?",(jid,)).fetchone()
             self.assertIsNone(row["lease_hash"]);self.assertIsNone(row["request_json"])
 
@@ -109,7 +111,7 @@ class WorkOrders(unittest.TestCase):
         self.call("POST",BASE+"/jobs/"+j["job_id"]+"/cancel")
         self.submit(j,c,status=409)
         j=self.create()
-        with connect() as db:
+        with closing(connect()) as db, db:
             db.execute("UPDATE v2_agent_analysis_jobs SET expires_at=? WHERE job_id=?",(time.time()-1,j["job_id"]))
         self.assertEqual(self.call("GET",BASE+"/jobs/"+j["job_id"])["status"],"expired")
         self.call("POST",BASE+"/jobs/"+j["job_id"]+"/claim",{"claim_capability":j["claim_capability"],"worker_label":"qa"},409)
@@ -230,7 +232,7 @@ class ReadonlyReport(unittest.TestCase):
                 self.assertEqual(agent.list_agent_analysis_readonly("run_missing"),[])
                 self.assertFalse(missing.exists())
             dbpath=Path(temp)/"upgrade.sqlite3"
-            with sqlite3.connect(dbpath) as db:db.execute("CREATE TABLE untouched(x)")
+            with closing(sqlite3.connect(dbpath)) as db, db:db.execute("CREATE TABLE untouched(x)")
             before=dbpath.read_bytes()
             with patch.dict(os.environ,{"SHIPREADY_DATA_DIR":temp}):
                 self.assertEqual(agent.list_agent_analysis_readonly("run_missing"),[])
@@ -253,7 +255,7 @@ class ReadonlyReport(unittest.TestCase):
             self.assertEqual(states["agentanalysis_alive"]["status"],"queued")
             self.assertNotIn("claim-private",json.dumps(rows));self.assertNotIn("lease-private",json.dumps(rows))
             self.assertNotIn("not-readable",json.dumps(rows))
-            with connect() as db:
+            with closing(connect()) as db, db:
                 row=db.execute("SELECT * FROM v2_agent_analysis_jobs WHERE job_id='agentanalysis_expired'").fetchone()
                 self.assertEqual(row["status"],"claimed")
                 self.assertEqual(row["lease_hash"],"lease-private")
@@ -268,7 +270,7 @@ class OperatorHandoff(unittest.TestCase):
         self.call("PUT",self.auth,{"authorized":True})
         preview=self.call("POST",BASE+"/preview",self.req)
         with tempfile.TemporaryDirectory() as temp:
-            p=Path(temp);p.chmod(0o700)
+            p=operator._create_private_dir(Path(temp)/"private")
             result=operator.prepare_work_order(self.client,"http://127.0.0.1:8000",
                 {**self.req,"preview_digest":preview["preview_digest"]},p)
             self.assertEqual(result["status"],"claimed")
@@ -277,7 +279,10 @@ class OperatorHandoff(unittest.TestCase):
             control_path,control=operator._control(p)
             self.assertNotIn(control["lease_capability"],json.dumps(payload))
             self.assertNotIn("synthetic-secret",json.dumps(payload))
-            self.assertEqual(control_path.stat().st_mode&0o077,0)
+            if os.name=="nt":
+                from scripts.windows_private_acl import verify_private
+                verify_private(control_path,directory=False)
+            else:self.assertEqual(control_path.stat().st_mode&0o077,0)
             returned=operator.submit_work_order(self.client,control_path,control,ANSWER,MODEL)
             self.assertEqual(returned["status"],"complete")
             self.assertFalse(control_path.exists())
@@ -290,7 +295,7 @@ class OperatorHandoff(unittest.TestCase):
         self.call("PUT",self.auth,{"authorized":True})
         preview=self.call("POST",BASE+"/preview",self.req)
         with tempfile.TemporaryDirectory() as temp:
-            p=Path(temp);p.chmod(0o700)
+            p=operator._create_private_dir(Path(temp)/"private")
             for req in ({**self.req,"cloud_consent":False,"preview_digest":preview["preview_digest"]},
                         {**self.req,"preview_digest":"0"*64},{**self.req,"preview_digest":preview["preview_digest"],"claim_capability":"not-allowed"}):
                 with self.assertRaises(operator.WorkOrderError):

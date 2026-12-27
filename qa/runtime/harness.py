@@ -1,9 +1,9 @@
 """Actual service/runner utilities used only by the independent QA suite."""
 from __future__ import annotations
 from contextlib import contextmanager
-import hashlib, json, os, socket, subprocess, sys, tempfile, time
+import hashlib, os, time
 from pathlib import Path
-import httpx
+from qa.service_process import qa_service
 
 REPO=Path(__file__).resolve().parents[2]
 FIXTURE=REPO/"examples/runtime-race"
@@ -12,14 +12,7 @@ MODELS_OFF={"SHIPREADY_LIVE_ENABLED":"0","SHIPREADY_API_BASE_URL":"http://127.0.
 
 @contextmanager
 def running_service(kind, data, variant=None):
-    """Port is pre-bound and passed to the child, so no arbitrary port conflict.
-    Explicitly starts only the trusted synthetic fixture or ShipReady itself.
-    """
-    sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-    sock.bind(("127.0.0.1",0));sock.listen(128)
-    port=sock.getsockname()[1]; host=f"http://127.0.0.1:{port}"
-    data.mkdir(parents=True,exist_ok=True)
+    """Start only the trusted race fixture or a disposable ShipReady instance."""
     if kind=="self":
         module="shipready.api:app";cwd=REPO;health="/api/v2/health"
         extra={"SHIPREADY_DATA_DIR":str(data/"service-data")}
@@ -27,30 +20,8 @@ def running_service(kind, data, variant=None):
         module="server:app";cwd=FIXTURE;health="/health"
         extra={"SR_RACE_VARIANT":variant or "B"}
     else:raise ValueError(kind)
-    log=data/(kind+".log")
-    fd=sock.fileno()
-    with log.open("wb") as stream:
-        p=subprocess.Popen([sys.executable,"-B","-m","uvicorn",module,"--fd",str(fd),
-                            "--access-log","--log-level","warning"],
-                           cwd=cwd,pass_fds=(fd,),env={**os.environ,**MODELS_OFF,**extra},
-                           stdout=stream,stderr=subprocess.STDOUT)
-        sock.close()
-        try:
-            deadline=time.monotonic()+30
-            while time.monotonic()<deadline:
-                if p.poll() is not None:raise RuntimeError(f"QA service {kind} exited: {log.read_text()[:3000]}")
-                try:
-                    with httpx.Client(timeout=.5,trust_env=False) as client:
-                        if client.get(host+health).status_code==200:break
-                except httpx.HTTPError:pass
-                time.sleep(.1)
-            else:raise RuntimeError(f"QA service did not boot: {log.read_text()[:3000]}")
-            yield host
-        finally:
-            if p.poll() is None:
-                p.terminate()
-                try:p.wait(10)
-                except subprocess.TimeoutExpired:p.kill();p.wait(5)
+    with qa_service(module, cwd, data/(kind+".log"), {**os.environ, **MODELS_OFF, **extra}, health) as host:
+        yield host
 
 def req(c,method,path,payload=None,code=200):
     r=c.request(method,"/api/v2"+path,**({"json":payload} if payload is not None else {}))
@@ -61,8 +32,8 @@ def service_meta(host):
     return {"base_url":host,"path_prefix":"/","allowed_methods":["GET"],"authorized":True}
 
 def fixture_files(variant):
-    return [{"path":n,"content":(FIXTURE/n).read_text()} for n in ("index.html","style.css","server.py")]+[
-        {"path":"app.js","content":(FIXTURE/f"app.{variant}.js").read_text()}]
+    return [{"path":n,"content":(FIXTURE/n).read_text(encoding="utf-8")} for n in ("index.html","style.css","server.py")]+[
+        {"path":"app.js","content":(FIXTURE/f"app.{variant}.js").read_text(encoding="utf-8")}]
 
 def rule(c,p,rev,title,expected,approve=True):
     base=f"/knowledge/projects/{p}/requirements"

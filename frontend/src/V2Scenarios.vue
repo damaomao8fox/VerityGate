@@ -103,7 +103,7 @@ onUnmounted(()=>{++token})
   <p v-if="notice" role="status" class="v2-notice">{{notice}}</p>
   <details>
    <summary>如何提供可生成草稿的独立样例</summary>
-   <p class="v2-muted">在知识库的独立预期字段使用此 JSON 形状。由规范或人工给出真值，填写来源和范围后再批准。替换定位和预期，请勿复制页面实际结果。</p>
+   <p class="v2-muted">在知识库的独立预期字段使用此 JSON 形状。由规范或人工给出真值，填写来源和范围后再批准。替换定位和预期，请勿复制页面实际结果。重复写入业务不变量若要求独立服务回读，将保持受阻，不能用页面或 HTTP 成功替代。</p>
    <pre class="v2-scenario-json">{{example}}</pre>
   </details>
   <template v-if="preview">

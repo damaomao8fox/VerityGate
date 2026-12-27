@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from fastapi.testclient import TestClient
@@ -113,7 +114,7 @@ class ApiCoverageTests(unittest.TestCase):
         self.assertIs(old["service"]["backend_trace_authorized"],False)
         # Simulate a pre-upgrade record in this isolated DB. The read view
         # defaults false without rewriting its original immutable metadata.
-        with sqlite3.connect(self.root/"upgrade.sqlite3") as conn:
+        with closing(sqlite3.connect(self.root/"upgrade.sqlite3")) as conn, conn:
             raw=conn.execute("SELECT metadata_json FROM v2_project_revisions WHERE project_id=? AND revision=?",
                 (p["project_id"],p["revision"])).fetchone()[0]
             legacy=json.loads(raw);legacy["service"].pop("backend_trace_authorized")
@@ -122,7 +123,7 @@ class ApiCoverageTests(unittest.TestCase):
                 (stored,p["project_id"],p["revision"]))
         replay=self.req("GET",f"/projects/{p['project_id']}/revisions/{p['revision']}")
         self.assertIs(replay["service"]["backend_trace_authorized"],False)
-        with sqlite3.connect(self.root/"upgrade.sqlite3") as conn:
+        with closing(sqlite3.connect(self.root/"upgrade.sqlite3")) as conn, conn:
             self.assertEqual(conn.execute("SELECT metadata_json FROM v2_project_revisions WHERE project_id=? AND revision=?",
                 (p["project_id"],p["revision"])).fetchone()[0],stored)
         for fields in ({"authorized":False,"backend_trace_authorized":True},
@@ -148,7 +149,7 @@ class ApiCoverageTests(unittest.TestCase):
         self.assertEqual(self.coverage(p)["counts"]["approved_total"],0)
         self.approve(p,d)
         self.assertEqual(self.coverage(p)["counts"]["UNKNOWN"],1)
-        with sqlite3.connect(self.root/"upgrade.sqlite3") as conn:
+        with closing(sqlite3.connect(self.root/"upgrade.sqlite3")) as conn, conn:
             rows=conn.execute("SELECT entries_json,ignored_json,document FROM v2_api_inventories").fetchall()
             self.assertNotIn("SECRET_INPUT_MARKER",str(rows))
             self.assertNotIn("https://example.invalid/remote",str(rows))

@@ -7,6 +7,7 @@ from threading import Lock
 
 from .source_index import SourceIndex, digest, source_ref, stable_id
 from .source_routes import StaticRoute, _METHODS, _matches, _path, route_catalogue
+from .source_receivers import build_receiver_edges
 
 _MAX_HTTP_EDGES = 1000
 _MAX_ROUTE_CANDIDATES = 12
@@ -123,9 +124,25 @@ def build_dependency_graph(index: SourceIndex) -> DependencyGraph:
             break
     if any(e["ambiguous"] for e in links):
         unknowns.append("存在同一请求的多个静态路由候选；需要人工确认实际服务映射。")
+    receivers, receiver_unknowns, shadowed = build_receiver_edges(index)
+    unknowns.extend(receiver_unknowns)
+    # Existing call edges only contain a line, not a column. If a line has
+    # any locally shadowed root, avoid falsely attaching its original global
+    # call match. Retain separately parsed explicit receiver candidates.
+    blocked_sites={(ref,line) for ref,line,_name in shadowed}
+    def shadowed_global(edge):
+        if (edge["from_ref_id"],edge["line"]) not in blocked_sites:
+            return False
+        callee=index.symbols.get(edge["to_ref_id"])
+        caller=index.symbols.get(edge["from_ref_id"])
+        return edge["relation"]=="import_call" or bool(callee and caller and
+                 edge["relation"]=="direct_call" and callee.parent=="<module>" and callee.symbol==callee.local_name)
+    calls=[edge for edge in index.edges if not shadowed_global(edge)]
+    if any(shadowed_global(edge) for edge in index.edges):
+        unknowns.append("局部变量可能遮蔽全局导入，原静态候选已省略。")
     graph = DependencyGraph(
         routes, indexed,
-        tuple(edge for edge in index.edges if _has_line(index, edge["from_ref_id"], edge["line"]) and
+        tuple(edge for edge in [*calls,*receivers] if _has_line(index, edge["from_ref_id"], edge["line"]) and
               _has_line(index, edge["to_ref_id"], None)),
         tuple(links),
         tuple(edge for edge in index.module_edges if _has_line(index, edge["from_ref_id"], edge["line"]) and
@@ -143,6 +160,7 @@ def build_dependency_graph(index: SourceIndex) -> DependencyGraph:
 def graph_payload(index: SourceIndex, graph: DependencyGraph) -> dict:
     """Report static symbols/edges without returning source text or executing code."""
     route_refs = {ref for r in graph.routes for ref in (r.ref_id, r.declaration_ref_id)}
+    route_refs.update(a["handler_ref_id"] for a in index.action_bindings)
     static = [s for s in index.symbols.values() if _has_line(index, s.ref_id, None)]
     static.sort(key=lambda s: (s.ref_id not in route_refs, s.path, s.start_line, s.symbol, s.ref_id))
     nodes = []
@@ -170,7 +188,8 @@ def graph_payload(index: SourceIndex, graph: DependencyGraph) -> dict:
             "declaration_line": route.declaration_line, "declaration_snippet_hash": site.snippet_hash,
             "mount_static": route.mounting_known, "basis": "static", "candidate_only": True,
         })
-    partial = (len(nodes) != len(static) or len(edges) != len(all_edges) or len(routes) != len(graph.routes) or
+    selected_actions=[dict(row) for row in index.action_bindings if row["handler_ref_id"] in accepted][:120]
+    partial = (len(selected_actions)!=len(index.action_bindings) or len(nodes) != len(static) or len(edges) != len(all_edges) or len(routes) != len(graph.routes) or
                len(edges) > _MAX_GRAPH_EDGES or len(routes) > _MAX_GRAPH_ROUTES)
     unknowns = list(index.limitations) + list(graph.unknowns)
     if partial:
@@ -183,6 +202,7 @@ def graph_payload(index: SourceIndex, graph: DependencyGraph) -> dict:
         "candidate_only": True, "runtime_execution_confirmed": False, "coverage_confirmed": False,
         "status": "UNKNOWN" if not nodes else "PARTIAL" if unknowns else "INDEXED",
         "nodes": nodes, "edges": [dict(e) for e in edges[:_MAX_GRAPH_EDGES]],
+        "action_bindings":selected_actions,"action_binding_count":len(index.action_bindings),
         "routes": routes[:_MAX_GRAPH_ROUTES], "unknowns": list(dict.fromkeys(unknowns))[:50],
         "indexed_symbol_count": len(static), "edge_count": len(all_edges), "route_count": len(graph.routes),
         "limitations": ["源码散列只核实导入内容。即使方法和路径吻合，也不证明部署反向代理、路由注册顺序或执行覆盖。",

@@ -31,7 +31,7 @@ async def check(full=False):
             items = result.output[field]
             if not items:
                 raise sol.GatewayError("合法响应但没有有效条目。")
-            print(f"{sol.MODEL} {task} schema + references OK ({result.inference_ms} ms)")
+            print(f"{sol.MODEL} {task} schema + references OK (CLI roundtrip {result.inference_ms} ms; actual external inference time unknown)")
             if full:
                 print(sol.la.canonical(result.output))
         except (sol.GatewayError, OSError) as exc:

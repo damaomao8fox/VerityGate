@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
+from .execution_plan import markup_trigger, UNKNOWN
 from ._profile_common import (
     MAX_FIELDS, Signals, Source, identifier, join_route, port_number, route_path,
     safe_method,
@@ -87,7 +88,7 @@ class _Markup(HTMLParser):
             return
         if self.inert or self.styles or self.script or self.skip_script:
             return
-        dynamic = self.vue and ("v-bind" in data or "v-for" in data or "v-if" in data or "v-show" in data)
+        dynamic = len(data) != len(attrs) or self.vue and ("v-bind" in data or "v-for" in data or "v-if" in data or "v-show" in data)
         if tag == "form":
             raw_method = data.get("method", "GET")
             method = None if dynamic or ":method" in data or "v-bind:method" in data else safe_method(raw_method)
@@ -97,7 +98,8 @@ class _Markup(HTMLParser):
             path = None if dynamic or ":action" in data or "v-bind:action" in data else route_path(data.get("action"))
             test_id = None if dynamic or ":data-testid" in data or "v-bind:data-testid" in data else identifier(data.get("data-testid"))
             item = {**self.source.ref(line), "path": path, "method": method or "UNKNOWN",
-                    "test_id": test_id, "fields": []}
+                    "test_id": test_id, "fields": [],
+                    **markup_trigger("form", data, inside_form=False, dynamic=dynamic)}
             self.signals.add("forms", (self.source.path, line, self.count), item)
             self.forms.append(item)
         if tag in _START:
@@ -116,7 +118,9 @@ class _Markup(HTMLParser):
                 dynamic = True
             name = None if dynamic or self.vue and (":name" in data or "v-bind:name" in data) else identifier(data.get("name"))
             test_id = None if dynamic or self.vue and (":data-testid" in data or "v-bind:data-testid" in data) else identifier(data.get("data-testid"))
-            item = {**self.source.ref(line), "kind": kind, "name": name, "required": required, "test_id": test_id}
+            item = {**self.source.ref(line), "kind": kind, "name": name, "required": required, "test_id": test_id,
+                    **markup_trigger(tag, data, inside_form=bool(self.forms), dynamic=dynamic,
+                                     parent_form=self.forms[-1] if self.forms else None)}
             if test_id is not None:
                 self.signals.add("controls", (self.source.path, line, self.count), item)
             if self.forms and self.forms[-1] is not None:
@@ -357,17 +361,23 @@ def _consume_js(parsed: list[tuple[_Script, dict[str, Any]]], signals: Signals) 
                 field = _clean_field(raw, control=True)
                 field_line = _line(raw, src)
                 if field and field_line:
-                    fields.append({**src.ref(field_line), **field})
+                    # The existing trusted JSX syntax parser does not export
+                    # form/type override and external-association details.
+                    # Mark unknown instead of inferring an actual native/JS trigger.
+                    fields.append({**src.ref(field_line), **field, "trigger_kind": UNKNOWN,
+                                   "trigger_basis":"STATIC_CANDIDATE", "requires_live_recheck":True})
             signals.add("forms", (src.path, line, identifier(row.get("test_id"))), {
                 **src.ref(line), "path": route_path(row.get("path")),
                 "method": safe_method(row.get("method")) or "UNKNOWN",
                 "test_id": identifier(row.get("test_id")), "fields": fields,
+                "trigger_kind": UNKNOWN, "trigger_basis":"STATIC_CANDIDATE", "requires_live_recheck":True,
             })
         for row in data["controls"]:
             line = _line(row, src)
             field = _clean_field(row, control=True)
             if line is not None and field and field["test_id"] is not None:
-                signals.add("controls", (src.path, line, field["test_id"]), {**src.ref(line), **field})
+                signals.add("controls", (src.path, line, field["test_id"]), {**src.ref(line), **field,
+                    "trigger_kind":UNKNOWN,"trigger_basis":"STATIC_CANDIDATE","requires_live_recheck":True})
 
 
 def scan_web(sources: list[Source], metadata: dict[str, Any], signals: Signals) -> None:

@@ -40,7 +40,16 @@ class CloudRoute(unittest.TestCase):
             job = self.wait_job(self.client.post(url,json=req).json()["job_id"])
             self.assertEqual(job["status"],"complete",job)
             self.assertEqual(job["model"],sol.MODEL)
-            self.assertTrue(self.client.post(url,json=req).json()["cached"])
+            receipt=job["dispatch_receipt"]
+            self.assertIn("dispatch_requested",receipt["events"])
+            self.assertNotIn("process_started",receipt["events"])  # invoke mocked; never invent a real launch
+            self.assertIsNone(receipt["execution_evidence"]["external_model_calls"])
+            self.assertFalse(receipt["execution_evidence"]["external_model_identity_verified"])
+            self.assertIsNone(job["inference_ms"])
+            cached=self.client.post(url,json=req).json()
+            self.assertTrue(cached["cached"])
+            self.assertIn("cache_reused",cached["dispatch_receipt"]["events"])
+            self.assertNotIn("dispatch_requested",cached["dispatch_receipt"]["events"])
             self.assertFalse(self.client.get(self.auth).json()["authorized"])
             cli.assert_awaited_once()
             local.assert_not_called()

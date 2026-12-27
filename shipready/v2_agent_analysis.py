@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import local_analysis as la
+from . import local_analysis as la, dispatch_receipts as receipts
 from .model_gateway import GatewayError, _exhaustive_json
 from .v2_common import data_dir, error, new_id, utc_now
 
@@ -34,6 +34,7 @@ PROTOCOL="agent-work-order-v1"
 MAX_ACTIVE=8
 QUEUE_TTL=900
 LEASE_TTL=900
+_DIGEST=r"^[a-f0-9]{64}$"
 _ACTIVE=("queued","claimed")
 _KEY=r"^[A-Za-z0-9_-]{32,128}$"
 _FAILURE_NOTICES={
@@ -88,11 +89,41 @@ class Claim(Strict):
     project_id:str|None=Field(default=None,max_length=120)
 
 
+class Witness(Strict):
+    # A trusted local operator's declaration, independently verifiable only
+    # outside the platform. Do not accept raw logs, provider IDs or free text.
+    kind:Literal["trusted_operator_observed"]
+    attempt_id:str=Field(min_length=1,max_length=160)
+    dispatch_digest:str=Field(pattern=_DIGEST)
+    response_digest:str=Field(pattern=_DIGEST)
+
+
 class Submit(Strict):
     lease_capability:str=Field(pattern=_KEY)
     output:dict
     worker_model:Literal["gpt-6.2-sol"]
     project_id:str|None=Field(default=None,max_length=120)
+    execution_witness:Witness|None=None
+
+
+class Seal(Strict):
+    lease_capability:str=Field(pattern=_KEY)
+    project_id:str=Field(min_length=1,max_length=120)
+    input_digest:str=Field(pattern=_DIGEST)
+    dispatch_digest:str=Field(pattern=_DIGEST)
+    response_digest:str=Field(pattern=_DIGEST)
+    execution_witness:Witness|None=None
+
+
+class Recover(Strict):
+    recovery_capability:str=Field(pattern=_KEY)
+    project_id:str=Field(min_length=1,max_length=120)
+    input_digest:str=Field(pattern=_DIGEST)
+    dispatch_digest:str=Field(pattern=_DIGEST)
+    response_digest:str=Field(pattern=_DIGEST)
+    worker_model:Literal["gpt-6.2-sol"]
+    output:dict
+    execution_witness:Witness|None=None
 
 
 class Decline(Strict):
@@ -148,6 +179,13 @@ def ensure_schema(db):
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS v2_agent_analysis_run ON v2_agent_analysis_jobs(run_id,project_id)")
     db.execute("CREATE INDEX IF NOT EXISTS v2_agent_analysis_status ON v2_agent_analysis_jobs(status,expires_at)")
+    receipts.ensure_schema(db)
+    # Expiring private capability state, NOT the append-only receipt ledger.
+    # No previous schema or job row is rewritten to enable recovery.
+    db.execute("""CREATE TABLE IF NOT EXISTS v2_agent_recovery(
+        job_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,auth_stamp TEXT NOT NULL,
+        capability_hash TEXT NOT NULL,expires_at REAL NOT NULL,request_json TEXT NOT NULL,
+        sealed_digest TEXT, sealed_at TEXT)""")
 
 
 @contextmanager
@@ -159,23 +197,43 @@ def _db():
 
 
 def _expire(db):
-    db.execute("""UPDATE v2_agent_analysis_jobs SET status='expired', finished_at=?, claim_hash=NULL,
-        lease_hash=NULL, request_json=NULL WHERE status IN ('queued','claimed') AND expires_at<=?""",
-        (utc_now(),time.time()))
+    now=time.time()
+    for row in db.execute("SELECT job_id FROM v2_agent_analysis_jobs WHERE status IN ('queued','claimed') AND expires_at<=?",(now,)).fetchall():
+        _terminal(db,row["job_id"],"expired")
+    db.execute("DELETE FROM v2_agent_recovery WHERE expires_at<=?",(now,))
 
 
 def revoke_project(db,project_id):
     ensure_schema(db)
-    db.execute("""UPDATE v2_agent_analysis_jobs SET status='cancelled',finished_at=?,claim_hash=NULL,
-        lease_hash=NULL,request_json=NULL WHERE project_id=? AND status IN ('queued','claimed')""",(utc_now(),project_id))
+    for row in db.execute("SELECT job_id FROM v2_agent_analysis_jobs WHERE project_id=? AND status IN ('queued','claimed')",(project_id,)).fetchall():
+        _terminal(db,row["job_id"],"cancelled","授权已撤销。")
+    db.execute("DELETE FROM v2_agent_recovery WHERE project_id=?",(project_id,))
+
+
+def _auth_stamp(db,project_id):
+    row=db.execute("SELECT authorized,updated_at FROM v2_analysis_auth WHERE project_id=?",(project_id,)).fetchone()
+    return row["updated_at"] if row and row["authorized"] else None
+
+
+def _ticket(db,job_id):
+    return db.execute("SELECT * FROM v2_agent_recovery WHERE job_id=?",(job_id,)).fetchone()
+
+
+def _valid_ticket(db,row,ticket):
+    return bool(ticket and ticket["project_id"]==row["project_id"] and ticket["expires_at"]>time.time()
+                and ticket["auth_stamp"]==_auth_stamp(db,row["project_id"]) and enabled())
 
 
 def recover_interrupted():
     with _db() as db:
-        db.execute("BEGIN IMMEDIATE")
-        jobs=db.execute("SELECT job_id FROM v2_agent_analysis_jobs WHERE status IN ('queued','claimed')").fetchall()
+        db.execute("BEGIN IMMEDIATE");_expire(db)
+        jobs=db.execute("SELECT * FROM v2_agent_analysis_jobs WHERE status IN ('queued','claimed')").fetchall()
         for row in jobs:
-            _terminal(db,row["job_id"],"blocked",_FAILURE_NOTICES["SERVICE_RESTARTED"])
+            ticket=_ticket(db,row["job_id"])
+            eligible=(row["status"]=="claimed" and not row["submitted_at"] and
+                      _valid_ticket(db,row,ticket) and bool(ticket["sealed_digest"]))
+            _terminal(db,row["job_id"],"blocked",_FAILURE_NOTICES["SERVICE_RESTARTED"],
+                      event="interrupted",keep_recovery=eligible)
 
 
 def _auth(db,project_id):
@@ -198,7 +256,7 @@ def _elapsed_ms(start,end):
     except (TypeError,ValueError,OverflowError):return None
 
 
-def _public(row):
+def _public(row,db=None):
     data=dict(row);out=json.loads(data.pop("output_json") or "{}")
     limits=json.loads(data.pop("limitations_json"))
     for key in ("request_json","claim_hash","lease_hash"):
@@ -238,19 +296,31 @@ def _public(row):
         data["limitations"]+=["平台仅创建/领取工单；尚未保存已验证的模型结果。"]
     elif data["status"]=="expired":data["limitations"]+=["工单或领取租约已过期，未自动重试。"]
     elif data["status"]=="cancelled":data["limitations"]+=["工单已取消，迟到结果不会保存。"]
+    data["dispatch_receipt"]=receipts.summary(db,data["job_id"]) if db is not None else None
+    receipt=data["dispatch_receipt"]
+    data["attempt_id"]=receipt["attempt_id"] if receipt else None
+    data["recovery_of"]=receipt["recovery_of"] if receipt else None
+    data["recovery_available"]=False
+    # A GET only reports availability; never consumes or discloses a ticket.
+    if db is not None and reason=="SERVICE_RESTARTED" and not data["submitted_at"] and receipts.has_table(db):
+        exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v2_agent_recovery'").fetchone()
+        if exists:
+            ticket=db.execute("""SELECT project_id,auth_stamp,expires_at,sealed_digest FROM v2_agent_recovery
+                WHERE job_id=?""",(data["job_id"],)).fetchone()
+            data["recovery_available"]=_valid_ticket(db,data,ticket) and bool(ticket["sealed_digest"])
     return data
 
 
 def get_agent_analysis(job_id):
     with _db() as db:
         _expire(db)
-        return _public(_row(db,job_id))
+        return _public(_row(db,job_id),db)
 
 
 def list_agent_analysis(run_id):
     with _db() as db:
         _expire(db)
-        return [_public(r) for r in db.execute("SELECT * FROM v2_agent_analysis_jobs WHERE run_id=? ORDER BY created_at,job_id",(run_id,))]
+        return [_public(r,db) for r in db.execute("SELECT * FROM v2_agent_analysis_jobs WHERE run_id=? ORDER BY created_at,job_id",(run_id,))]
 
 
 def list_agent_analysis_readonly(run_id):
@@ -292,7 +362,7 @@ def list_agent_analysis_readonly(run_id):
             if item["status"] in _ACTIVE and item["expires_at"] is not None and item["expires_at"]<=now:
                 item["status"]="expired"
                 # No persisted terminal event yet: do not fabricate finished_at.
-            out.append(_public(item))
+            out.append(_public(item,db))
         return out
     finally:
         db.close()
@@ -529,6 +599,12 @@ def create_job(req:AgentRequest,request:Request):
             None if token else utc_now(),time.time()+QUEUE_TTL if token else None,_hash(token) if token else None,
             plan["digest"],plan["wire_digest"],plan["size"],
             la.canonical(plan["request"].model_dump()) if token else None,la.canonical(_initial(plan)),la.canonical(limits)))
+        row=_row(db,job_id)
+        provider="SOL_AGENT" if mode=="model" else "OFFLINE"
+        receipts.record(db,row,"prepared",provider=provider,dispatch_digest=plan["wire_digest"] if mode=="model" else None)
+        if initial!="queued":
+            receipts.record(db,row,"program_only" if mode!="model" else "rejected",
+                            evidence={"program_only":mode!="model"},validation_status="NOT_APPLICABLE" if mode!="model" else "BLOCKED")
     result=get_agent_analysis(job_id)
     if token:result["claim_capability"]=token
     return result
@@ -544,7 +620,7 @@ def jobs(project_id:str,request:Request,run_id:str|None=None):
         _expire(db)
         rows=db.execute("SELECT * FROM v2_agent_analysis_jobs WHERE project_id=?"+(" AND run_id=?" if run_id else "")+
             " ORDER BY created_at DESC LIMIT 100",(project_id,run_id) if run_id else (project_id,))
-        return [_public(r) for r in rows]
+        return [_public(r,db) for r in rows]
 
 
 @router.get("/jobs/{job_id}")
@@ -560,13 +636,26 @@ def _rebuild(row):
     return plan
 
 
-def _terminal(db,job_id,status,limit=None):
+def _terminal(db,job_id,status,limit=None,*,event=None,keep_recovery=False):
     row=_row(db,job_id)
     limits=json.loads(row["limitations_json"])
     if limit:limits.append(limit)
-    db.execute("""UPDATE v2_agent_analysis_jobs SET status=?,finished_at=?,claim_hash=NULL,lease_hash=NULL,
+    finished=utc_now()
+    updated=db.execute("""UPDATE v2_agent_analysis_jobs SET status=?,finished_at=?,claim_hash=NULL,lease_hash=NULL,
         request_json=NULL,limitations_json=? WHERE job_id=? AND status IN ('queued','claimed')""",
-        (status,utc_now(),la.canonical(limits),job_id))
+        (status,finished,la.canonical(limits),job_id))
+    if updated.rowcount:
+        if not keep_recovery:db.execute("DELETE FROM v2_agent_recovery WHERE job_id=?",(job_id,))
+        reason_code=next((k for k,v in _FAILURE_NOTICES.items() if v==limit),status.upper())
+        receipts.record(db,row,event or ("rejected" if status=="blocked" else status),
+                        validation_status="BLOCKED" if status=="blocked" else status.upper(),
+                        evidence={"reason_code":reason_code},
+                        timings={"lifecycle_ms":_elapsed_ms(row["created_at"],finished)})
+
+
+def _bind_witness(witness,job_id,wire_digest,response_digest):
+    return witness is None or (witness.attempt_id==receipts.attempt_id(job_id)
+                                and witness.dispatch_digest==wire_digest and witness.response_digest==response_digest)
 
 
 @router.post("/jobs/{job_id}/claim")
@@ -582,16 +671,21 @@ def claim(job_id:str,body:Claim,request:Request):
     except (GatewayError,HTTPException,ValueError,KeyError,TypeError):
         with _db() as db:_terminal(db,job_id,"blocked",_FAILURE_NOTICES["PREVIEW_CHANGED"])
         error(409,"PREVIEW_CHANGED","工单已变化，请重新预览。")
-    lease=_new_token()
+    lease=_new_token();recovery=_new_token()
     with _db() as db:
         db.execute("BEGIN IMMEDIATE");_expire(db)
         current=_row(db,job_id)
         if current["status"]!="queued" or not _match(body.claim_capability,current["claim_hash"]):
             error(409,"AGENT_JOB_TERMINAL","工单已被领取或取消。")
         if not enabled() or not _auth(db,row["project_id"]):error(403,"AGENT_NOT_AUTHORIZED","授权已撤销。")
+        claimed_at=utc_now();expires=time.time()+LEASE_TTL
         db.execute("""UPDATE v2_agent_analysis_jobs SET status='claimed',claimed_at=?,worker_label=?,expires_at=?,
-            claim_hash=NULL,lease_hash=? WHERE job_id=?""",(utc_now(),body.worker_label,time.time()+LEASE_TTL,_hash(lease),job_id))
-    return {**get_agent_analysis(job_id),"lease_capability":lease,"model_input":plan["wire"],
+            claim_hash=NULL,lease_hash=? WHERE job_id=?""",(claimed_at,body.worker_label,expires,_hash(lease),job_id))
+        db.execute("""INSERT INTO v2_agent_recovery(job_id,project_id,auth_stamp,capability_hash,expires_at,request_json)
+            VALUES(?,?,?,?,?,?)""",(job_id,row["project_id"],_auth_stamp(db,row["project_id"]),_hash(recovery),expires,row["request_json"]))
+        receipts.record(db,row,"claimed",evidence={"operator_claimed":True},
+                        timings={"queue_ms":_elapsed_ms(row["created_at"],claimed_at)})
+    return {**get_agent_analysis(job_id),"lease_capability":lease,"recovery_capability":recovery,"model_input":plan["wire"],
             "response_schema":plan["schema"],"system_prompt":plan["system"],"requires_trusted_operator":True,
             "trace_status":plan["trace_status"],
             "operator_notice":"仅将system_prompt、model_input和response_schema提供给已授权Agent。能力密钥、真实标识映射及工单其他字段不发送。"}
@@ -651,11 +745,21 @@ async def submit(job_id:str,request:Request):
         # Consume the single-use lease before validating model output. Invalid
         # content is terminal, not a free retry of the same external request.
         submitted=utc_now()
+        ticket=_ticket(db,job_id)
+        sealed=ticket["sealed_digest"] if ticket else None
+        trusted=bool(body and _bind_witness(body.execution_witness,job_id,row["wire_digest"],digest))
+        binding_ok=trusted and (sealed is None or sealed==digest)
+        db.execute("DELETE FROM v2_agent_recovery WHERE job_id=?",(job_id,))
         db.execute("""UPDATE v2_agent_analysis_jobs SET lease_hash=NULL,submitted_at=?,worker_model=?,
             submission_digest=? WHERE job_id=?""",(submitted,body.worker_model if body else None,digest,job_id))
+        receipts.record(db,row,"response_received",response_digest=digest if binding_ok else None,
+                        evidence={"worker_submission_received":True,
+                                  "operator_witness_declared":bool(binding_ok and body.execution_witness),
+                                  "response_digest_kind":"canonical_worker_json" if binding_ok else None},
+                        timings={"operator_handoff_ms":_elapsed_ms(row["claimed_at"],submitted)})
     started=time.monotonic()
     try:
-        if body is None:raise GatewayError("Agent提交结构非法。")
+        if not binding_ok:raise GatewayError("Agent提交结构或预封存摘要非法。")
         plan=_rebuild(row)
         output=_validate(plan,body.output)
         _rebuild(row)
@@ -671,12 +775,129 @@ async def submit(job_id:str,request:Request):
             _terminal(db,job_id,"cancelled","授权已撤销。")
             result="denied"
         else:
+            completed=utc_now();validation=round((time.monotonic()-started)*1000)
             db.execute("""UPDATE v2_agent_analysis_jobs SET status='complete',finished_at=?,request_json=NULL,
                 output_json=?,validation_ms=? WHERE job_id=?""",
-                (utc_now(),la.canonical(output),round((time.monotonic()-started)*1000),job_id))
+                (completed,la.canonical(output),validation,job_id))
+            receipts.record(db,row,"validated",validation_status="VERIFIED",
+                            timings={"validation_ms":validation,"lifecycle_ms":_elapsed_ms(row["created_at"],completed)})
             result="complete"
     if result!="complete":error(403,"AGENT_NOT_AUTHORIZED","授权已撤销，未保存结果。")
     return get_agent_analysis(job_id)
+
+
+@router.post("/jobs/{job_id}/seal")
+def seal(job_id:str,body:Seal,request:Request):
+    """Commit only the response hash while the original claim is still live."""
+    _loopback(request)
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE");_expire(db)
+        row=_row(db,job_id);ticket=_ticket(db,job_id)
+        if body.project_id!=row["project_id"]:error(404,"AGENT_JOB_NOT_FOUND","项目工单不存在。")
+        if row["status"]!="claimed" or row["submitted_at"]:error(409,"AGENT_JOB_TERMINAL","工单已终止或提交。")
+        if not _match(body.lease_capability,row["lease_hash"]):error(403,"AGENT_CAPABILITY_INVALID","租约能力无效。")
+        if not _valid_ticket(db,row,ticket):error(403,"RECOVERY_NOT_AUTHORIZED","恢复授权不存在或已变化。")
+        if (row["input_digest"],row["wire_digest"])!=(body.input_digest,body.dispatch_digest):
+            error(409,"PREVIEW_CHANGED","摘要不匹配。")
+        if not _bind_witness(body.execution_witness,job_id,body.dispatch_digest,body.response_digest):
+            error(422,"WITNESS_MISMATCH","操作者声明未绑定同一次工单和响应。")
+        if ticket["sealed_digest"] is not None:
+            if ticket["sealed_digest"]!=body.response_digest:
+                error(409,"RESPONSE_ALREADY_SEALED","原响应摘要已封存，不可替换。")
+        else:
+            sealed_at=utc_now()
+            db.execute("UPDATE v2_agent_recovery SET sealed_digest=?,sealed_at=? WHERE job_id=?",
+                       (body.response_digest,sealed_at,job_id))
+            receipts.record(db,row,"sealed",response_digest=body.response_digest,
+                            evidence={"recovery_digest_sealed":True,"operator_witness_declared":body.execution_witness is not None,
+                                      "response_digest_kind":"operator_sealed_canonical_json"},
+                            timings={"operator_handoff_ms":_elapsed_ms(row["claimed_at"],sealed_at),"inference_ms":None})
+    return get_agent_analysis(job_id)
+
+
+@router.post("/jobs/{job_id}/recover",status_code=202)
+async def recover(job_id:str,request:Request):
+    """Exactly one replay of a previously sealed, unconsumed worker response.
+
+    No provider ever runs here. Original BLOCKED history is immutable; the
+    successful consumption, rejection, or later interruption belongs to the
+    new linked record. A seal is not a model identity attestation.
+    """
+    _loopback(request)
+    try:
+        raw=await request.body()
+        if len(raw)>24000:raise ValueError
+        body=Recover.model_validate(_exhaustive_json(raw.decode("utf-8")),strict=True)
+        digest=la.digest(body.output)
+    except (GatewayError,ValidationError,ValueError,TypeError,UnicodeError,RecursionError):
+        error(422,"AGENT_RESPONSE_INVALID","恢复必须是严格完整的JSON。")
+    new_job=new_id("agentanalysis")
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE");_expire(db)
+        old=_row(db,job_id);stored=_ticket(db,job_id)
+        if body.project_id!=old["project_id"]:error(404,"AGENT_JOB_NOT_FOUND","项目工单不存在。")
+        if old["status"]!="blocked" or old["submitted_at"] or not stored:
+            error(409,"RECOVERY_NOT_AVAILABLE","原工单未中断、已消费或无可恢复封存。")
+        ticket=dict(stored)
+        if not _match(body.recovery_capability,ticket["capability_hash"]):
+            error(403,"AGENT_CAPABILITY_INVALID","恢复能力无效。")
+        if not _valid_ticket(db,old,ticket):error(403,"RECOVERY_NOT_AUTHORIZED","恢复授权已变化或过期。")
+        if _FAILURE_NOTICES["SERVICE_RESTARTED"] not in json.loads(old["limitations_json"]):
+            error(409,"RECOVERY_NOT_AVAILABLE","仅服务中断工单可恢复。")
+        if not ticket["sealed_digest"]:
+            error(409,"RECOVERY_NOT_AVAILABLE","缺少原响应封存，不能证明同一回复。")
+        if (old["input_digest"],old["wire_digest"])!=(body.input_digest,body.dispatch_digest):
+            error(409,"PREVIEW_CHANGED","恢复输入或派发摘要不匹配。")
+        if digest!=body.response_digest or digest!=ticket["sealed_digest"]:
+            error(409,"RECOVERY_DIGEST_MISMATCH","回复与原封存摘要不同。")
+        if not _bind_witness(body.execution_witness,job_id,body.dispatch_digest,digest):
+            error(422,"WITNESS_MISMATCH","操作者声明未绑定原工单。")
+        if db.execute("SELECT count(*) FROM v2_agent_analysis_jobs WHERE status IN ('queued','claimed')").fetchone()[0]>=MAX_ACTIVE:
+            error(429,"AGENT_QUEUE_FULL","Agent工单队列已满。")
+        # Consumption and the new attempt are a single SQLite write transaction.
+        submitted=utc_now()
+        db.execute("DELETE FROM v2_agent_recovery WHERE job_id=?",(job_id,))
+        limits=json.loads(old["limitations_json"])+["仅复用中断前封存的同一回复，未发起新推理。"]
+        db.execute("""INSERT INTO v2_agent_analysis_jobs
+            (job_id,project_id,revision,run_id,case_id,task,status,created_at,submitted_at,expires_at,worker_label,
+             worker_model,input_digest,wire_digest,input_bytes,request_json,output_json,limitations_json,submission_digest)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (new_job,old["project_id"],old["revision"],old["run_id"],old["case_id"],old["task"],"claimed",
+             submitted,submitted,ticket["expires_at"],old["worker_label"],body.worker_model,old["input_digest"],
+             old["wire_digest"],old["input_bytes"],ticket["request_json"],old["output_json"],la.canonical(limits),digest))
+        new=_row(db,new_job)
+        receipts.record(db,new,"recovery_started",provider="SOL_AGENT",dispatch_digest=body.dispatch_digest,
+                        response_digest=digest,recovery_of=receipts.attempt_id(job_id),
+                        evidence={"replay":True,"recovery_digest_sealed":True},
+                        timings={"recovery_gap_ms":_elapsed_ms(old["finished_at"],submitted),"inference_ms":None})
+        receipts.record(db,new,"response_received",response_digest=digest,
+                        evidence={"worker_submission_received":True,"operator_witness_reused":body.execution_witness is not None,
+                                  "response_digest_kind":"canonical_worker_json"})
+        proof_row=dict(new)
+    started=time.monotonic()
+    try:
+        plan=_rebuild(proof_row)
+        output=_validate(plan,body.output)
+        _rebuild(proof_row)
+    except (GatewayError,HTTPException,ValueError,KeyError,TypeError,RecursionError):
+        with _db() as db:_terminal(db,new_job,"blocked",_FAILURE_NOTICES["AGENT_RESPONSE_INVALID"])
+        error(422,"RECOVERY_RESPONSE_INVALID","恢复证据或回复未通过严格复验；原工单不变，恢复已消费。")
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE");_expire(db)
+        current=_row(db,new_job)
+        if current["status"]!="claimed" or current["submitted_at"]!=submitted:
+            error(409,"AGENT_JOB_TERMINAL","恢复工单已被取消或过期。")
+        allowed=enabled() and _auth_stamp(db,body.project_id)==ticket["auth_stamp"]
+        if allowed:
+            finished=utc_now();validation=round((time.monotonic()-started)*1000)
+            db.execute("""UPDATE v2_agent_analysis_jobs SET status='complete',finished_at=?,request_json=NULL,
+                output_json=?,validation_ms=? WHERE job_id=?""",(finished,la.canonical(output),validation,new_job))
+            receipts.record(db,current,"validated",validation_status="VERIFIED",
+                            timings={"validation_ms":validation,"lifecycle_ms":_elapsed_ms(current["created_at"],finished),
+                                     "total_wall_ms":_elapsed_ms(old["created_at"],finished)})
+        else:_terminal(db,new_job,"cancelled","恢复授权已撤销。")
+    if not allowed:error(403,"RECOVERY_NOT_AUTHORIZED","恢复授权已撤销。")
+    return get_agent_analysis(new_job)
 
 
 @router.post("/jobs/{job_id}/decline")
@@ -705,6 +926,10 @@ def cancel(job_id:str,request:Request):
         db.execute("BEGIN IMMEDIATE");_expire(db)
         row=_row(db,job_id)
         if row["status"] in _ACTIVE:_terminal(db,job_id,"cancelled")
+        elif row["status"]=="blocked" and _ticket(db,job_id):
+            # Clear the remaining capability, without rewriting original history.
+            db.execute("DELETE FROM v2_agent_recovery WHERE job_id=?",(job_id,))
+            receipts.record(db,row,"recovery_disabled")
         elif row["status"]!="cancelled":error(409,"AGENT_JOB_TERMINAL","工单已经结束。")
     return get_agent_analysis(job_id)
 

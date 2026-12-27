@@ -40,7 +40,7 @@ _ACTIONS = {
 }
 _CONSOLE_LEVELS = {"log", "debug", "info", "error", "warning", "warn", "assert", "trace", "dir", "count", "timeEnd", "table", "other"}
 _LINK_KINDS = {"http_route_candidate", "http_request_literal_candidate", "dom_binding_candidate"}
-_MATCH_FIELDS = ("case_id", "case_version", "request_id", "step_id", "source", "method", "path", "evidence_id")
+_MATCH_FIELDS = ("case_id", "case_version", "request_id", "step_id", "source", "method", "path", "evidence_id", "page_id", "operation_id")
 _EMPTY_LIMIT = "没有可核验的运行时追踪；不重建旧记录或假设未记录的事件。"
 _ORDER_LIMIT = "事件关联只说明已观察的身份或时间顺序，不证明状态覆盖、请求触发原因、后端实际执行或缺陷因果。"
 _SPAN_LIMIT = "后端片段是获准服务的自报，不是独立的数据库、函数或源码覆盖证明；自报偏移不与客户端时钟混用。"
@@ -140,6 +140,15 @@ def _same_case(left, right):
     return all(left.get(k) == right.get(k) for k in ("case_id", "case_version", "evidence_id"))
 
 
+def _page_compatible(left,right):
+    a,b=left.get("page_id"),right.get("page_id")
+    return a is None or b is None or a==b
+
+
+def _page_match(left,right):
+    return "same_page" if left.get("page_id") is not None and left.get("page_id")==right.get("page_id") else "unknown"
+
+
 def _verifies_order_relation(rel, by_id):
     """Check relation IDs and order against stored events again."""
     if rel.get("kind") not in _ORDER_KINDS:
@@ -164,6 +173,7 @@ def _verifies_order_relation(rel, by_id):
     later_response = by_id.get(rel.get("later_response_event_id"), {})
     if (later.get("kind") not in _STARTS or later_response.get("kind") != response["kind"]
             or not _same_case(later, start) or not later.get("request_id") or later["request_id"] == start["request_id"]
+            or not _page_compatible(later,start)
             or any(later.get(k) != later_response.get(k) for k in _MATCH_FIELDS)
             or start.get("method") != later.get("method") or start.get("path") != later.get("path")
             or start.get("path") in {None, "[outside-scope]", "[path-withheld]"}
@@ -321,7 +331,7 @@ def _project_event(event, proof=None):
     row["clock"] = "service_reported_offsets" if service else "client_monotonic_receipt"
     if not service:
         row["elapsed_ms"] = event["elapsed_ms"]
-    for key in ("step_id", "request_id", "active_step_id", "assertion_id"):
+    for key in ("step_id", "request_id", "active_step_id", "assertion_id", "page_id", "operation_id"):
         if _identifier(event.get(key)):
             row[key] = event[key]
     if _member(event.get("source"), {"browser", "api_step"}):
@@ -433,7 +443,7 @@ def runtime_timeline(run_id: str, case_id: str | None = None, limit: int = 350) 
         if event["kind"] != "dom_read":
             continue
         later = [x for x in by_assertion[k]
-                 if x["seq"] > event["seq"] and _same_case(event, x)
+                 if x["seq"] > event["seq"] and _same_case(event, x) and _page_compatible(event,x)
                  and (event.get("status") == x.get("status")
                       or (event.get("status") is None and x.get("status") == "OBSERVED"))
                  and event.get("observation_ids") == [event.get("assertion_id")]]
@@ -453,9 +463,18 @@ def runtime_timeline(run_id: str, case_id: str | None = None, limit: int = 350) 
         if event["kind"] not in _STARTS or not event.get("step_id"):
             continue
         candidates = by_step[(event["case_id"], event["step_id"])]
-        if len(candidates) == 1 and candidates[0]["seq"] < event["seq"] and _same_case(candidates[0], event):
+        if len(candidates) == 1 and candidates[0]["seq"] < event["seq"] and _same_case(candidates[0], event) and _page_compatible(candidates[0],event):
             relate("request_observed_in_step_context", "client_observed", [candidates[0], event],
-                   step_association="explicit_api_step" if event.get("source") == "api_step" else "observed_context")
+                   step_association="explicit_api_step" if event.get("source") == "api_step" else "observed_context",
+                   page_match=_page_match(candidates[0],event))
+
+    operation_starts={e.get("operation_id"):e for e in events if e["kind"]=="operation_start"}
+    for event in events:
+        op=event.get("operation_id");start=operation_starts.get(op)
+        if (op and start and event["kind"]!="operation_start" and start["seq"]<event["seq"]
+                and _same_case(start,event) and event["kind"] not in _BACKEND):
+            relate("controller_operation_membership", "client_observed", [start,event], operation_id=op,
+                   business_result_confirmed=False)
 
     for rel in links.get("runtime_relations", []):
         if not isinstance(rel, dict):
@@ -468,7 +487,7 @@ def runtime_timeline(run_id: str, case_id: str | None = None, limit: int = 350) 
         for fid in rel.get("following_failed_assertion_event_ids", [])[:3]:
             fail = by_id.get(fid, {})
             proof = observations.get(fid)
-            if proof is None or fail.get("status") != "FAIL" or not _same_case(response, fail) or response["seq"] >= fail["seq"]:
+            if proof is None or fail.get("status") != "FAIL" or not _same_case(response, fail) or response["seq"] >= fail["seq"] or not _page_compatible(response,fail):
                 continue
             active = response.get("active_step_id")
             if active is not None and active != fail.get("step_id"):
@@ -476,12 +495,12 @@ def runtime_timeline(run_id: str, case_id: str | None = None, limit: int = 350) 
             # A late response during screenshot IO can precede the seal while
             # following the actual DOM read. Only label read order when seen.
             k = (fail["case_id"], fail.get("assertion_id"), fail.get("step_id"))
-            reads = [e for e in dom_before[k] if e["event_id"] in dom_proofs and _same_case(e, fail)
+            reads = [e for e in dom_before[k] if e["event_id"] in dom_proofs and _same_case(e, fail) and _page_compatible(e,fail) and _page_compatible(e,response)
                      and dom_proofs[e["event_id"]] == proof and e["seq"] < fail["seq"]]
             if len(reads) == 1 and active is not None and response["seq"] < reads[0]["seq"]:
-                relate("response_before_dom_read", "client_observed", [response, reads[0], fail], proof["evidence_ids"])
+                relate("response_before_dom_read", "client_observed", [response, reads[0], fail], proof["evidence_ids"],page_match=_page_match(response,reads[0]))
             else:
-                relate("response_before_assertion_seal", "client_observed", [response, fail], proof["evidence_ids"])
+                relate("response_before_assertion_seal", "client_observed", [response, fail], proof["evidence_ids"],page_match=_page_match(response,fail))
 
     event_ids = {e["event_id"] for e in events}
     usable_proof = set(docs) | {eid for proof in observations.values() for eid in proof["evidence_ids"]}
@@ -534,3 +553,9 @@ def runtime_timeline(run_id: str, case_id: str | None = None, limit: int = 350) 
             "limitations": limitations, "missing_case_ids": missing, "truncated": capture_truncated or display_truncated,
             "coverage_confirmed": False, "causality_confirmed": False, "backend_execution": "unknown",
             "metadata_only": True}
+
+
+def get_observations(run_id: str, case_id: str | None = None, limit: int = 1000) -> dict:
+    """Observation/v1 read-only adapter; no new network or model work."""
+    from .observation_view import get_observations as read
+    return read(run_id,case_id,limit)

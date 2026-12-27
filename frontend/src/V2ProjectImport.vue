@@ -120,6 +120,7 @@ defineExpose({ open })
    <header class="v2-dialog-head"><div><p class="eyebrow">PROJECT / SNAPSHOT</p><h2 id="v2-import-title">{{ parent ? '导入新版本' : '导入多文件项目' }}</h2></div><button class="button button-quiet" type="button" :disabled="busy" @click="dialog?.close()">关闭</button></header>
    <div class="v2-dialog-body">
     <p class="v2-muted">上传的是不可变快照。不自动安装、构建、启动或持续同步原工程；旧版本保留。</p>
+    <p class="v2-muted">原严格沙箱不支持原生表单提交、新窗口或个人登录会话；自有应用独立执行通道尚未签收。仅登记已隔离、授权且使用合成测试账号及数据的运行目标。</p>
     <label>项目名称<input v-model="name" required maxlength="100" :disabled="busy" /></label>
     <label>项目模式<select v-model="mode" :disabled="busy"><option v-for="(label,key) in modes" :key="key" :value="key">{{ label }}</option></select></label>
     <div class="v2-subpanel" aria-label="当前模式接入建议">

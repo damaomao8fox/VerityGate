@@ -26,3 +26,22 @@ python -m scripts.agent_work_order decline --directory <既有私有工单目录
 其他固定原因是 `WORKER_UNAVAILABLE`、`WORKER_PERMISSION_DENIED`、`WORKER_RESULT_UNAVAILABLE`。这一操作核验原项目和一次性租约、清除控制能力、保存终态 `blocked`，但不记作模型提交、执行证明或性能数据。不自动重试。原来的 `prepare`、`submit` 和 `cancel` 路径不变。不能将目录和私有控制文件交给工作 Agent。
 
 云端 Linux 侧检查子进程超时、异常退出、取消、输出长度和输入隔离。Windows 上需要机器才能实测的凭据文件 ACL 和 CLI 执行权限仍按任务要求延期；不声称 Linux 结果验证了 Windows，也不调整浏览器或 CLI 沙箱来换取通过。
+
+## 5011917 本轮增量：DispatchReceipt/v1 与同一回复恢复
+
+新增只读 GET `/api/v2/models/receipts/{job_id}`，在各分析详情也返回 `dispatch_receipt` 摘要。已观察阶段逐条追加；历史旧任务缺失显示 null，不捏造。字段 `input_digest` 绑定已确认分析，`dispatch_digest` 绑定脱敏实际派发包（CLI 完整受限参数、prompt、schema；回环千问 Chat Completions 请求正文；Agent 三字段 wire）；`response_digest` 区分原 CLI UTF-8 结果、操作者预封存 canonical JSON、接收的 Agent canonical JSON 与本地适配器已解析输出。任何阶段均不存原始模型回复、CLI 日志、能力令牌或账号资料。响应通过结构、来源、版本、证据、精确替换校验不等于诊断正确，也不是隔离复测或外部身份保证；平台不独立确认外部提供方。
+
+`models/status` 新增任务总数、既有/未采集凭据数量、记录的进程启动/退出、接收、核验、缓存、恢复重放、操作员交接/声明计数。原平台尝试数字追溯保留，不能当作提供方执行次数。实际外部模型次数未知即 null；进程运行、队列、交接、验证/总墙钟分开；CLI 旧版被标作 inference_ms 的墙钟新记录不再填入该字段。本地适配器遗留观测值保留兼容；新凭据明确写 provider_roundtrip_ms 和真实独立 inference_ms=null。独立副本复测由 QA 另外完成、不能在凭据中假造。
+
+### 预封存恢复（不会调用模型）
+
+1. 获准可信操作员正常领取工单。控制文件持有原租约及独立的一次性恢复能力；外部 worker 须只收到原三字段。
+2. 已获得完整 JSON 后，在原租约仍有效时显式封存回复 SHA256（UTF-8 canonical JSON，排序键、无空白、禁 NaN）。例如 `python -m scripts.agent_work_order seal --directory <私有目录> --output <原回复.json>`。可选 `--observed-worker` 仅声明操作者亲自观察了外部执行，不是身份核验；没有独立见证不得填写。
+3. 若服务中断，原任务保留 BLOCKED。仅同一授权时间戳、派发与输入摘要及预封存、原期限、未消费能力匹配，才有机会恢复。未封存或正常离开/取消/撤权/过期的任务不自动重试。恢复原始 JSON：
+   `python -m scripts.agent_work_order recover --directory <私有目录> --output <原回复.json> --worker-model gpt-6.2-sol`。
+4. 恢复消费与新记录创建同一事务；严格复验原证据及源码、版本、引用、内容，并再次核验最终授权。失败也消费已匹配的回复，不再尝试。原记录不改为成功。凭据关联原 attempt_id，并标记 replay；外部调用计数仍未知，不新增推理。封存后的原正常 submit 也必须匹配摘要，旧版无需预封存的正常提交入口兼容。
+5. 用户取消原受阻票据时仅删除恢复资格、追加事件，原 BLOCKED 记录不变。
+
+Windows 私有目录与控制文件使用系统当前用户 SID 和 SYSTEM 的显式受保护 DACL，独占创建、完成 ACL 核验后才写能力。拒绝不明、非本地、重解析项、缺失/null DACL、继承权限、其他主体或无法核验的描述符，不以 chmod 位替代 ACL；POSIX 原 owner-only 检查保留。Linux 可验证描述符正反例，不等同验证 Windows API 或另一用户账户的访问。真实 Windows ACL 和 CLI/进程树须由独立 Windows QA 核验；无实测仍为 BLOCKED/未签收。
+
+回退：先停止新任务、禁用工单和 CLI，撤销原项目授权（会使未消费恢复能力失效），保存追加记录和业务库，停止写入后切回 5011917。新表 `v2_dispatch_receipts` 与临时 `v2_agent_recovery` 为增量附表，不迁移旧结论；历史版本不读取新增字段，不删除已有审计。未实测平台保持未签收。

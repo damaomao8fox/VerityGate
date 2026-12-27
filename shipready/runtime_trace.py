@@ -16,6 +16,7 @@ from typing import Any
 from .v2_common import new_id, utc_now
 from .backend_trace_ingest import (REQUEST_ID_RE, SPAN_ID_RE, MAX_SPANS, INVALID_REASONS, MISSING_REASONS,
     EnvelopeError, decode_header, validate_spans, is_safe_span_name)
+from .observation_contract import page_id_valid, operation_id_valid
 
 SOURCE = "shipready.runtime_trace.v1"
 MAX_CASE_EVENTS = 600
@@ -32,7 +33,7 @@ _BACKEND_KINDS=frozenset({"backend_trace_received","backend_trace_invalid","back
 KINDS = frozenset({"case_start","case_end","step_start","step_end","request_start","upstream_start",
                    "upstream_response","upstream_error","request_response","request_finished","request_failed",
                    "request_blocked","redirect_blocked","api_request","api_response","api_finished","api_failed",
-                   "dom_read","assertion","console","page_error","wait_requests",
+                   "dom_read","assertion","console","page_error","wait_requests","page_observed","page_selected","operation_start",
                    "backend_trace_received","backend_trace_invalid","backend_trace_missing","backend_span"})
 SECRET = re.compile(r"(?i)password|passphrase|secret|token|cookie|authorization|credential|private.key|api.key|email|phone|address|vin|身份证|账号|密钥")
 SENSITIVE_VALUE = re.compile(r"(?i)bearer\s|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|eyJ[A-Za-z0-9_-]{8,}\.|\b\d{11,}\b|(?:password|token|secret|authorization|cookie)\s*[=:]|\[redacted\]")
@@ -88,6 +89,10 @@ class TraceCase:
         self.case_id=case["case_id"]
         self.case_version=case["case_version"]
         self.current_step=None
+        self.current_page_id=None
+        self.pages={}
+        self.page_ids=set()
+        self.operations=set()
         self.events=[]
         self.bytes=0
         self.client_count=0;self.client_bytes=0;self.backend_count=0;self.backend_bytes=0
@@ -137,10 +142,15 @@ class TraceCase:
         self.limitations.add("默认保留元数据；未明确批准的路径、查询、响应字段、可见文本与日志原文不保存。")
         self.limitations.add("浏览器异步通知可能跨步骤；请求所带步骤只表示收到请求事件时的上下文，不能当作实际触发动作或调用栈。")
         self.limitations.add("在浏览器安全策略（例如CSP）阶段已拦截、从未发出的网络请求可能只有控制台事件，不伪造请求记录。")
-    def emit(self,kind,*,step_id=_CURRENT,request_id=None,method=None,path=None,status=None,duration_ms=None,summary="",**extra):
+    def emit(self,kind,*,step_id=_CURRENT,request_id=None,method=None,path=None,status=None,duration_ms=None,summary="",
+             page_id=_CURRENT,operation_id=None,**extra):
         if self.closed:return None
         try:
             if kind not in KINDS:return None
+            page_id=self.current_page_id if page_id is _CURRENT else page_id
+            if page_id is not None and (not page_id_valid(page_id) or page_id not in self.page_ids):return None
+            if operation_id is not None and (not operation_id_valid(operation_id) or operation_id not in self.operations):return None
+            if extra.get("source")=="browser" and request_id is not None and operation_id is not None:return None
             backend=kind in _BACKEND_KINDS
             if backend:
                 if self.backend_count>=MAX_BACKEND_CASE_EVENTS or self.run.backend_count>=MAX_BACKEND_RUN_EVENTS:
@@ -151,6 +161,8 @@ class TraceCase:
                    "kind":kind,"case_id":self.case_id,"step_id":self.current_step if step_id is _CURRENT else step_id,
                    "request_id":request_id,"method":method,"path":path,"status":status,
                    "duration_ms":None if duration_ms is None else round(max(0,duration_ms),3),"summary":summary,**extra}
+            if page_id is not None:event["page_id"]=page_id
+            if operation_id is not None:event["operation_id"]=operation_id
             size=len(_json(event).encode("utf-8"))
             if backend:
                 if self.backend_bytes+size>MAX_BACKEND_CASE_BYTES or self.run.backend_bytes+size>MAX_BACKEND_RUN_BYTES:
@@ -164,6 +176,39 @@ class TraceCase:
             return event["event_id"]
         except Exception:
             self.limitations.add("部分追踪事件未能安全记录。");return None
+
+    def observe_page(self,page):
+        """Opaque local identity for a trusted browser page object, not a URL."""
+        if self.closed or page is None:return None
+        # Keep the actual object alive: process-local id reuse cannot merge
+        # separate pages. Never read URL, title, DOM or storage for this ID.
+        key=id(page)
+        if key in self.pages:return self.pages[key][1]
+        if len(self.pages)>=32:
+            self.truncated=True;return None
+        ident=new_id("pg");self.page_ids.add(ident)
+        if not self.emit("page_observed",page_id=ident,summary="Browser page object observed; no page contents or URL recorded."):
+            self.page_ids.discard(ident);return None
+        self.pages[key]=(page,ident)
+        return ident
+
+    def select_page(self,page):
+        """Executor declares the actual selected object after selecting it."""
+        ident=self.observe_page(page)
+        if ident is None:self.current_page_id=None;return None
+        if self.current_page_id==ident:return ident
+        if not self.emit("page_selected",page_id=ident,summary="Executor selected registered page context."):
+            self.current_page_id=None;return None
+        self.current_page_id=ident
+        return ident
+
+    def begin_operation(self):
+        """Controller-owned logical intent ID; never infer browser initiator."""
+        if self.closed or len(self.operations)>=128:return None
+        ident=new_id("op");self.operations.add(ident)
+        if not self.emit("operation_start",operation_id=ident,summary="Controller allocated logical operation identity; no result inferred."):
+            self.operations.discard(ident);return None
+        return ident
     def value(self,value,which="dom_values"):
         try:
             allowed=self.policy.get(which,[])
@@ -188,18 +233,21 @@ class TraceCase:
             return shown,path if shown!="[path-withheld]" else None,query
         except (TypeError,ValueError):
             return "[path-withheld]",None,{}
-    def new_request(self,method,url,authorized,*,source="browser",resource_type=None):
+    def new_request(self,method,url,authorized,*,source="browser",resource_type=None,page_id=None,operation_id=None):
         try:
             path,raw_path,query=self._url_meta(url,authorized)
+            if source!="browser":page_id=None
+            if source!="api_step" or not authorized or operation_id not in self.operations:operation_id=None
             ident=new_id("rq")
             meta={"request_id":ident,"method":method if method in _METHOD else "OTHER",
                   "path":path,"count_path":raw_path,"step_id":self.current_step,"started":self.run.elapsed(),
-                  "source":source,"authorized":authorized,"owner":self}
+                  "source":source,"authorized":authorized,"owner":self,"page_id":page_id,"operation_id":operation_id}
             extra={"source":source}
             if query:extra["query"]=query
             if resource_type in {"document","xhr","fetch","script","stylesheet","image","font","media","other"}:extra["resource_type"]=resource_type
             meta["start_event_id"]=self.emit("api_request" if source=="api_step" else "request_start",request_id=ident,
                       step_id=meta["step_id"],method=meta["method"],path=path,
+                      page_id=page_id,operation_id=operation_id,
                       summary="Approved API step request." if source=="api_step" else "Browser request observed; routing authorization is enforced separately.",**extra)
             return meta
         except Exception:
@@ -209,13 +257,18 @@ class TraceCase:
             if request in self.requests:return self.requests[request]
             if len(self.requests)>=MAX_CASE_EVENTS*2:
                 self.truncated=True;self.limitations.add("请求关联表达到上限。");return None
-            meta=self.new_request(request.method,request.url,authorized,resource_type=request.resource_type)
+            # An asynchronous network callback can belong to a different
+            # page than the active executor step. Derive the page from the
+            # actual frame/page object; frame-less requests remain unknown.
+            try:page_id=self.observe_page(request.frame.page)
+            except Exception:page_id=None
+            meta=self.new_request(request.method,request.url,authorized,resource_type=request.resource_type,page_id=page_id)
             if meta is not None:self.requests[request]=meta
             return meta
         except Exception:
             self.limitations.add("一个浏览器请求无法建立安全关联。");return None
     def request_event(self,meta,kind,status=None,summary="",**extra):
-        if not meta or not meta.get("start_event_id"):return
+        if not meta or meta.get("owner") is not self or not meta.get("start_event_id"):return
         try:
             if kind in {"request_response","api_response"} and type(status) is int:
                 meta["received_http_status"]=status
@@ -223,7 +276,8 @@ class TraceCase:
                 status=meta.get("received_http_status")
             event_id=self.emit(kind,request_id=meta["request_id"],step_id=meta["step_id"],method=meta["method"],path=meta["path"],
                       status=status,duration_ms=self.run.elapsed()-meta["started"],summary=summary,
-                      active_step_id=self.current_step,source=meta["source"],**extra)
+                      active_step_id=self.current_step,source=meta["source"],page_id=meta.get("page_id"),
+                      operation_id=meta.get("operation_id"),**extra)
             if event_id and kind in {"upstream_start","upstream_response"}:
                 meta[kind+"_recorded"]=True
             if (kind in {"request_finished","api_finished"} and meta["authorized"] and meta["count_path"] is not None
@@ -315,7 +369,8 @@ class TraceCase:
             return
         snapshot=(len(self.events),self.bytes,self.run.seq,self.run.total_bytes,self.backend_count,self.backend_bytes,self.run.backend_count,self.run.backend_bytes)
         common={"step_id":meta["step_id"],"request_id":meta["request_id"],"method":meta["method"],"path":meta["path"],
-                "source":meta["source"],"active_step_id":self.current_step,"basis":"service_reported"}
+                "source":meta["source"],"active_step_id":self.current_step,"basis":"service_reported",
+                "page_id":meta.get("page_id"),"operation_id":meta.get("operation_id")}
         marker=self.emit("backend_trace_received",status="RECEIVED",summary="Authorized service-reported span envelope received.",
                          span_count=len(spans),service_truncated=doc["truncated"],protocol_version=1,**common)
         complete=marker is not None
@@ -346,11 +401,15 @@ class TraceCase:
     def console(self,msg):
         try:
             typ=msg.type if msg.type in _CONSOLE_TYPES else "other"
-            self.emit("console",summary="Browser console event; arbitrary message text withheld.",level=typ)
+            try:page_id=self.observe_page(msg.page)
+            except Exception:page_id=None
+            self.emit("console",summary="Browser console event; arbitrary message text withheld.",level=typ,page_id=page_id)
         except Exception:
             self.limitations.add("一个控制台事件未记录。")
     def page_error(self,error):
-        self.emit("page_error",summary="Browser page error observed; message and stack withheld.")
+        # The callback does not supply its originating page object. A later
+        # selected page is not evidence that the exception belonged to it.
+        self.emit("page_error",summary="Browser page error observed; message and stack withheld.",page_id=None)
     async def wait_finished(self,path,count,method,timeout):
         if path not in self.paths:return None
         deadline=asyncio.get_running_loop().time()+timeout/1000
@@ -390,13 +449,13 @@ def validate_document(note,record,item):
         if not isinstance(events,list) or len(events)>MAX_CASE_EVENTS+MAX_BACKEND_CASE_EVENTS or len(_json(events).encode("utf-8"))>MAX_CASE_BYTES+MAX_BACKEND_CASE_BYTES+2500:return False
         backend_events=[e for e in events if isinstance(e,dict) and e.get("kind") in _BACKEND_KINDS]
         if len(backend_events)>MAX_BACKEND_CASE_EVENTS or len(events)-len(backend_events)>MAX_CASE_EVENTS:return False
-        last=0;elapsed=-1;seen=set();requests={};upstream=set();responses={};backend_markers={};reported={};used_span_ids=set()
+        last=0;elapsed=-1;seen=set();requests={};upstream=set();responses={};backend_markers={};reported={};used_span_ids=set();pages=set();operations=set()
         allowed_fields={"event_id","seq","elapsed_ms","ts","kind","case_id","step_id","request_id","method","path","status",
                         "duration_ms","summary","source","active_step_id","query","response_fields","resource_type","level",
                         "assertion_id","observation_ids","observation_evidence_ids","assertion_kind","target_type",
                         "value","value_available","action","expected_count","observed_count",
                         "basis","span_count","service_truncated","protocol_version","reason","span_id","parent_id","name",
-                        "span_kind","start_offset_ms","end_offset_ms"}
+                        "span_kind","start_offset_ms","end_offset_ms","page_id","operation_id"}
         for e in events:
             if not isinstance(e,dict) or set(e)-allowed_fields or e.get("kind") not in KINDS or e.get("case_id")!=note["case_id"]:return False
             for field in ("query","response_fields"):
@@ -421,6 +480,20 @@ def validate_document(note,record,item):
             p=e.get("path")
             if p is not None and p not in {"[path-withheld]","[outside-scope]"} and not safe_policy_path(p):return False
             rid=e.get("request_id");kind=e["kind"]
+            pg,op=e.get("page_id"),e.get("operation_id")
+            if pg is not None and not page_id_valid(pg):return False
+            if op is not None and not operation_id_valid(op):return False
+            if kind=="page_observed":
+                if pg is None or pg in pages or len(pages)>=32 or rid is not None or op is not None:return False
+                pages.add(pg)
+            elif kind=="page_selected" and pg is None:return False
+            if pg is not None and pg not in pages:return False
+            if kind=="operation_start":
+                if op is None or op in operations or len(operations)>=128 or rid is not None:return False
+                operations.add(op)
+            elif op is not None and op not in operations:return False
+            if rid is not None and e.get("source")=="browser" and op is not None:return False
+            if rid in requests and any(e.get(k)!=requests[rid].get(k) for k in ("page_id","operation_id")):return False
             if kind in {"request_start","api_request"}:
                 if rid is None or rid in requests:return False
                 requests[rid]=e

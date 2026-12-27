@@ -26,7 +26,7 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_FILE_BYTES = 384 * 1024
 MAX_SYMBOLS = 1200
 MAX_CALLS = 6000
-PARSER_VERSION = "source-index-v4-dependency-20261226"
+PARSER_VERSION = "source-index-v5-repeat-anchors-20261227"
 _SOURCE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm", ".vue"}
 _JS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}
 _CACHE: OrderedDict[tuple, "SourceIndex"] = OrderedDict()
@@ -96,6 +96,7 @@ class SourceIndex:
     module_edges: list[dict] = field(default_factory=list)
     express_metadata: dict[str, dict] = field(default_factory=dict)
     source_file_hashes: dict[str, str] = field(default_factory=dict)
+    action_bindings: list[dict] = field(default_factory=list)
 
     def snippet(self, ref: Symbol) -> str:
         return "\n".join(self.texts[ref.path].splitlines()[ref.start_line - 1:ref.end_line])
@@ -106,7 +107,7 @@ class _Markup(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.aliases: dict[str, set[str]] = defaultdict(set)
         self.scripts: list[tuple[str, bool]] = []
-        self.handlers: list[tuple[str, str, int]] = []
+        self.handlers: list[tuple[str, str, int, str]] = []
         self.page_targets: set[str] = set()
 
     def handle_starttag(self, tag, attrs):
@@ -122,7 +123,7 @@ class _Markup(HTMLParser):
             if key.startswith("on") and isinstance(val, str):
                 match = re.fullmatch(r"\s*(?:return\s+)?([\w$]+)\s*\([^;]*\)\s*;?\s*", val)
                 if match:
-                    self.handlers.extend((target, match[1], self.getpos()[0]) for target in targets)
+                    self.handlers.extend((target, match[1], self.getpos()[0], key[2:].lower()) for target in targets)
 
     handle_startendtag = handle_starttag
 
@@ -217,7 +218,7 @@ const fs = require('fs');
 const ts = require(process.argv[1]);
 const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
 const result = [];
-let remainingSymbols = 1200, remainingCalls = 6000, remainingNodes = 360000, remainingRequests = 1200, remainingRouteHints = 1600;
+let remainingSymbols = 1200, remainingCalls = 6000, remainingNodes = 360000, remainingRequests = 1200, remainingRouteHints = 1600, remainingActions = 1000;
 for (const input of inputs) {
   const kind = input.ext === '.tsx' ? ts.ScriptKind.TSX : input.ext === '.jsx' ? ts.ScriptKind.JSX :
     input.ext === '.ts' ? ts.ScriptKind.TS : ts.ScriptKind.JS;
@@ -225,7 +226,7 @@ for (const input of inputs) {
   const line = pos => sf.getLineAndCharacterOfPosition(Math.min(Math.max(pos,0), sf.end)).line + 1 + input.offset;
   const rows = [{name:'<module>', local_name:'<module>', start:1+input.offset,
     end:line(Math.max(0,sf.end-1)),calls:[],targets:[],exported:[],parent:null}];
-  const imports = [], explicitExports = [], warnings = [];
+  const imports = [], explicitExports = [], warnings = [], actions = [];
   const warn = msg => { if(!warnings.includes(msg)) warnings.push(msg); };
   const pushTarget = (row,t) => {
     if(t && !row.targets.includes(t)) {
@@ -238,6 +239,8 @@ for (const input of inputs) {
     continue;
   }
   const aliases = new Map(), ambiguous = new Set();
+  const simpleAliasCounts=new Map(), simpleConstAliases=new Map();
+  const aliasCount=k=>simpleAliasCounts.set(k,(simpleAliasCounts.get(k)||0)+1);
   const modifiers = n => n.modifiers || [];
   const has = (n,k) => modifiers(n).some(m=>m.kind===k);
   const nameOf = n => {
@@ -301,6 +304,12 @@ for (const input of inputs) {
     }
     return null;
   };
+  const nativeListenerTarget=n=>{
+    if(!n||!ts.isCallExpression(n))return null;
+    const fn=nameOf(n.expression)||'';
+    if(!/^(?:(?:window|globalThis)\.)?document\.(?:getElementById|querySelector)$/.test(fn))return null;
+    return target(n);
+  };
   const addAlias = (k,v) => {
     if (!k || !v) return;
     if(aliases.size >= 600 && !aliases.has(k)) { warn('DOM 别名索引预算超限'); return; }
@@ -309,8 +318,12 @@ for (const input of inputs) {
   };
   function pre(n) {
     if(--remainingNodes < 0) { warn('语法节点预算超限'); return; }
+    if((ts.isParameter(n)||ts.isFunctionDeclaration(n)||ts.isClassDeclaration(n))&&n.name&&ts.isIdentifier(n.name))aliasCount(n.name.text);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
-      addAlias(n.name.text,target(n.initializer));
+      aliasCount(n.name.text);
+      const to=nativeListenerTarget(n.initializer);
+      if(to && (n.parent.flags&ts.NodeFlags.Const))simpleConstAliases.set(n.name.text,to);
+      addAlias(n.name.text,to);
       if(n.initializer && ts.isObjectLiteralExpression(n.initializer)) {
         for(const p of n.initializer.properties) if(ts.isPropertyAssignment(p)) addAlias(n.name.text+'.'+p.name.getText(sf),target(p.initializer));
       }
@@ -318,6 +331,25 @@ for (const input of inputs) {
     ts.forEachChild(n,pre);
   }
   pre(sf);
+  const actionTarget=n=>{
+    if(simpleAliasCounts.has('document')||simpleAliasCounts.has('window')||simpleAliasCounts.has('globalThis'))return null;
+    const to=nativeListenerTarget(n);
+    if(to)return to;
+    const name=nameOf(n);
+    return name&&simpleAliasCounts.get(name)===1?simpleConstAliases.get(name):null;
+  };
+  const actionBinding=(receiver,event,handler,n,current)=>{
+    const to=actionTarget(receiver);
+    if(!to||!['click','submit'].includes(event)||!handler)return;
+    const row={target:to,event,owner:current.name,line:line(n.getStart(sf))};
+    const handlerName=nameOf(handler);
+    if(handlerName)row.handler=handlerName;
+    else if(ts.isArrowFunction(handler)||ts.isFunctionExpression(handler)){
+      row.handler_start=line(handler.getStart(sf));row.handler_end=line(Math.max(handler.getStart(sf),handler.end-1));
+    }else return;
+    if(remainingActions--<=0){warn('事件绑定索引达到预算');return;}
+    actions.push(row);
+  };
   function visit(n,current,prefix) {
     if(--remainingNodes < 0) { warn('语法节点预算超限'); return; }
     if (ts.isImportDeclaration(n) && ts.isStringLiteralLike(n.moduleSpecifier)) {
@@ -357,6 +389,12 @@ for (const input of inputs) {
       if(has(exportNode,ts.SyntaxKind.ExportKeyword)) row.exported.push(has(exportNode,ts.SyntaxKind.DefaultKeyword)?'default':local);
       rows.push(row); visit(n.body,row,prefix+local+'.'); return;
     }
+    if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&
+       n.expression.name.text==='addEventListener'&&n.arguments.length>=2&&n.arguments.length<=3)
+      actionBinding(n.expression.expression,literal(n.arguments[0]),n.arguments[1],n,current);
+    if(ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.EqualsToken&&
+       ts.isPropertyAccessExpression(n.left)&&['onclick','onsubmit'].includes(n.left.name.text))
+      actionBinding(n.left.expression,n.left.name.text.slice(2),n.right,n,current);
     if(ts.isCallExpression(n) || ts.isNewExpression(n)) {
       const fn=nameOf(n.expression);
       if(fn) {
@@ -485,7 +523,7 @@ for (const input of inputs) {
     else ex.unknown=true;
   }
   if(ex.imports.length>240) {ex.imports=ex.imports.slice(0,240);ex.unknown=true;}
-  result.push({key:input.key,symbols:rows,imports:imports.slice(0,1200),warnings,express:ex});
+  result.push({key:input.key,symbols:rows,imports:imports.slice(0,1200),warnings,express:ex,actions});
 }
 process.stdout.write(JSON.stringify(result));
 """
@@ -675,17 +713,25 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
     symbols: dict[str, Symbol] = {}
     imports_by_file: dict[str, list[dict]] = defaultdict(list)
     express_metadata: dict[str, dict] = {}
+    action_metadata: list[tuple[str, dict]] = []
+    html_actions: list[tuple[str, int, str, str, str]] = []
     call_budget = MAX_CALLS
     for path, language, record in records:
         parse_bad = any("syntax" in str(w).lower() for w in record.get("warnings", []))
         for warning in record.get("warnings", []):
             warnings.append(path + ": " + str(warning))
         imports_by_file[path].extend(record.get("imports", []))
+        if not parse_bad:
+            action_metadata.extend((path, action) for action in record.get("actions", []))
         meta = record.get("express")
         if not parse_bad and path not in markup and meta and any(meta.get(k) for k in ("containers", "imports", "exports")):
             express_metadata[path] = meta
-            imports_by_file[path].extend({**binding, "imported": "*" if binding["imported"] == "cjs" else binding["imported"]}
-                                         for binding in meta["imports"])
+            imports_by_file[path].extend(dict(binding) for binding in meta["imports"])
+            for exported in meta["exports"]:
+                matches=[row for row in record.get("symbols",[]) if row.get("name")==exported["local"] and
+                         row.get("parent")=="<module>"]
+                if len(matches)==1:
+                    matches[0].setdefault("exported",[]).append(exported["exported"])
         for row in record.get("symbols", []):
             if len(symbols) >= MAX_SYMBOLS:
                 warnings.append("源码索引符号预算超限。")
@@ -714,11 +760,13 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
         for path in global_scripts:
             script_peers[path].update(global_scripts - {path})
         # A simple explicit inline handler names the target binding; do not parse/evaluate arbitrary expressions.
-        for target, fn, _line in html.handlers:
+        for target, fn, event_line, event in html.handlers:
             matches = [s for s in symbols.values() if s.path in global_scripts and s.symbol == fn]
             if len(matches) == 1:
                 matches[0].targets.add(target)
                 matches[0].dom_targets_raw.add(target)
+                if event in {"click","submit"}:
+                    html_actions.append((page,event_line,target,event,matches[0].ref_id))
             elif matches:
                 warnings.append("HTML 事件处理符号绑定存在歧义：" + page)
 
@@ -753,7 +801,7 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
                 if len(modules) != 1:
                     continue
                 imported = binding["imported"]
-                if imported == "*" and len(parts) > 1:
+                if imported in {"*","cjs"} and len(parts) > 1:
                     imported = ".".join(parts[1:])
                 elif len(parts) > 1:
                     continue
@@ -819,9 +867,57 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
                 break
         if len(module_edges) >= 2000:
             break
+    # Event registration and handler execution are different things. Keep
+    # registration sites, handler references and DOM targets explicitly separate.
+    action_bindings = []
+    verified_hashes={path: expected for path, expected, _size in fingerprint}
+    seen_actions = set()
+    def add_action(path, line, target, event, handler, owner=None):
+        if handler is None or handler.parse_quality != "static" or type(line) is not int or not 1 <= line <= len(texts[path].splitlines()):
+            return
+        if owner is not None and not owner.start_line <= line <= owner.end_line:
+            return
+        targets = aliases.get(target,set()) | {target}
+        for item in sorted(targets):
+            key = path, line, item, event, handler.ref_id
+            if key in seen_actions:
+                continue
+            seen_actions.add(key)
+            action_bindings.append({"binding_id":stable_id("action_binding",project_id,revision,*key),
+                "target":item,"event":event,"handler_ref_id":handler.ref_id,
+                "declaration_path":path,"declaration_line":line,"declaration_ref_id":owner.ref_id if owner else None,
+                "declaration_file_sha256":verified_hashes.get(path),"handler_snippet_hash":handler.snippet_hash,
+                "basis":"static_event_registration","candidate_only":True})
+            if len(action_bindings)>=1600:
+                break
+    for path, action in action_metadata:
+        if len(action_bindings)>=1600:
+            warnings.append("DOM 操作绑定达到预算。");break
+        line = action.get("line")
+        if type(line) is not int:
+            continue
+        owners = [r for r in by_path[path] if r.symbol==action.get("owner") and
+                  r.start_line<=line<=r.end_line and r.parse_quality=="static"]
+        if len(owners)!=1:
+            continue
+        owner=owners[0]
+        if "handler" in action:
+            handler, why = resolve(owner,action["handler"])
+            candidates = [handler] if handler else []
+        else:
+            candidates = [r for r in by_path[path] if r.parent==owner.symbol and
+                          r.start_line==action.get("handler_start") and r.end_line==action.get("handler_end")]
+        if len(candidates)==1:
+            add_action(path,line,action["target"],action["event"],candidates[0],owner)
+        else:
+            warnings.append("事件处理函数的静态目标未知或有歧义。")
+    for path, line, target, event, ref_id in html_actions:
+        if len(action_bindings)>=1600:
+            warnings.append("DOM 操作绑定达到预算。");break
+        add_action(path,line,target,event,symbols.get(ref_id))
     result = SourceIndex(project_id, revision, binding, texts, symbols, edges, list(dict.fromkeys(warnings)),
                          dict(aliases), not warnings, module_edges, express_metadata,
-                         {path: expected for path, expected, _size in fingerprint})
+                         {path: expected for path, expected, _size in fingerprint}, action_bindings)
     with _CACHE_LOCK:
         _CACHE[key] = result
         _CACHE.move_to_end(key)

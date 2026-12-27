@@ -8,7 +8,7 @@ import sqlite3
 
 from fastapi import APIRouter, Query, Request
 
-from . import sol, local_analysis
+from . import sol, local_analysis, dispatch_receipts as receipts
 from .model_dispatch import ModelMode, mode_configurations
 from .v2_agent_analysis import _loopback
 from .v2_common import data_dir, error
@@ -48,20 +48,24 @@ def _agent_state(db: sqlite3.Connection, scope: tuple, now: float) -> list[sqlit
         return []
     # Report expiration as a read projection only, and never invent a finish
     # timestamp or an inference time for third-party operator work.
-    return db.execute("""
+    joined=receipts.has_table(db)
+    mode="coalesce(r.provider,'SOL_AGENT')" if joined else "'SOL_AGENT'"
+    join="LEFT JOIN v2_dispatch_receipts r ON r.job_id=j.job_id AND r.event IN ('prepared','recovery_started')" if joined else ""
+    return db.execute(f"""
         WITH scoped AS (
-            SELECT CASE WHEN status IN ('queued','claimed') AND expires_at<=? THEN 'expired'
-                        WHEN status='claimed' AND submitted_at IS NOT NULL THEN 'validating'
-                        ELSE status END AS effective_status,
-                   created_at, submitted_at,
-                   CASE WHEN finished_at IS NOT NULL AND julianday(finished_at)>=julianday(created_at)
-                        THEN round((julianday(finished_at)-julianday(created_at))*86400000) END AS elapsed
-              FROM v2_agent_analysis_jobs WHERE ? IS NULL OR project_id=?
+            SELECT {mode} AS mode,
+                   CASE WHEN j.status IN ('queued','claimed') AND j.expires_at<=? THEN 'expired'
+                        WHEN j.status='claimed' AND j.submitted_at IS NOT NULL THEN 'validating'
+                        ELSE j.status END AS effective_status,
+                   j.created_at, j.submitted_at,
+                   CASE WHEN j.finished_at IS NOT NULL AND julianday(j.finished_at)>=julianday(j.created_at)
+                        THEN round((julianday(j.finished_at)-julianday(j.created_at))*86400000) END AS elapsed
+              FROM v2_agent_analysis_jobs j {join} WHERE ? IS NULL OR j.project_id=?
         )
-        SELECT 'SOL_AGENT' AS mode, effective_status AS status, count(*) AS n, min(created_at) AS oldest,
+        SELECT mode, effective_status AS status, count(*) AS n, min(created_at) AS oldest,
                0 AS attempts, 0 AS cache_hits, sum(elapsed) AS duration_sum, count(elapsed) AS duration_n,
                NULL AS inference_sum, 0 AS inference_n, count(submitted_at) AS submissions
-          FROM scoped GROUP BY effective_status
+          FROM scoped GROUP BY mode,effective_status
     """, (now, *scope)).fetchall()
 
 
@@ -75,7 +79,7 @@ def _age_ms(value: str, now: datetime) -> int | None:
         return None
 
 
-def _statistics(project_id: str | None, now: datetime) -> list[sqlite3.Row] | None:
+def _statistics(project_id: str | None, now: datetime, receipt_counts=None) -> list[sqlite3.Row] | None:
     path = data_dir() / "upgrade.sqlite3"
     try:
         if path.is_symlink():
@@ -97,6 +101,7 @@ def _statistics(project_id: str | None, now: datetime) -> list[sqlite3.Row] | No
             ):
                 error(404, "PROJECT_NOT_FOUND", "项目不存在。")
             scope = (project_id, project_id)
+            if receipt_counts is not None:receipt_counts.update(receipts.aggregate(db,project_id))
             return _inline_state(db, scope) + _agent_state(db, scope, now.timestamp())
     except (OSError, sqlite3.Error):
         return None
@@ -143,10 +148,27 @@ def status(request: Request, project_id: str | None = Query(default=None, max_le
     if project_id is not None and not _PROJECT.fullmatch(project_id):
         error(404, "PROJECT_NOT_FOUND", "项目不存在。")
     now = datetime.now(UTC)
-    rows = _statistics(project_id, now)
+    receipt_counts={}
+    rows = _statistics(project_id, now, receipt_counts)
     modes = mode_configurations()
     for mode in modes:
-        mode["queue"], mode["statistics"] = _counts(mode["mode"], rows, now)
+        queue,stats=_counts(mode["mode"], rows, now)
+        mode["queue"],mode["statistics"]=queue,stats
+        counts=receipt_counts.get(mode["mode"],{})
+        if rows is not None:
+            total=sum(queue[k] for k in _QUEUE)+sum(stats[k] for k in _TERMINAL)
+            instrumented=counts.get("prepared",0)+counts.get("recovery_started",0)
+            stats["task_count"]=total
+            stats["receipt_jobs_recorded"]=instrumented
+            stats["history_uninstrumented_jobs"]=max(0,total-instrumented)
+        else:stats.update(task_count=None,receipt_jobs_recorded=None,history_uninstrumented_jobs=None)
+        for key,event in (("recorded_process_starts","process_started"),("recorded_process_exits","process_exited"),
+                          ("recorded_response_receipts","response_received"),("recorded_validation_successes","validated"),
+                          ("recorded_replays","recovery_started"),("recorded_operator_handoffs","claimed"),
+                          ("recorded_cache_reuses","cache_reused"),("recorded_operator_witness_declarations","operator_witness_declared")):
+            stats[key]=counts.get(event,0) if rows is not None else None
+        stats["external_model_identity_verified"]=False
+        mode["dispatch_ready"]=False if mode["state"] in ("BLOCKED","DISABLED","AVAILABLE") else None
     return {"schema_version": 1, "observed_at": now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "project_id": project_id, "network_probe_performed": False, "statistics_available": rows is not None,
             "statistics_scope": "v2_advisory_jobs", "modes": modes,
@@ -154,3 +176,25 @@ def status(request: Request, project_id: str | None = Query(default=None, max_le
                             "平台记录尝试数，不证明外部模型提供方实际执行次数。",
                             "Agent耗时仅为工单生命周期；收到提交不代表核实模型身份。",
                             "离线可执行确定性验收，并不模拟AI输出。"]}
+
+
+@router.get("/receipts/{job_id}")
+def dispatch_receipt_history(job_id:str,request:Request):
+    """Append-only public metadata; no job data/control capabilities."""
+    _loopback(request,code="MODEL_STATUS_LOOPBACK_ONLY",detail="模型凭据记录仅允许可信本机查看。")
+    if not re.fullmatch(r"(?:analysis|agentanalysis)_[0-9a-f]{32}",job_id):
+        error(404,"ANALYSIS_NOT_FOUND","分析任务不存在。")
+    path=data_dir()/"upgrade.sqlite3"
+    if path.is_symlink() or not path.is_file():error(404,"ANALYSIS_NOT_FOUND","分析任务不存在。")
+    try:
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.5)) as db:
+            db.row_factory=sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            table="v2_agent_analysis_jobs" if job_id.startswith("agentanalysis_") else "v2_analysis_jobs"
+            if not _has_table(db,table) or db.execute(f"SELECT 1 FROM {table} WHERE job_id=?",(job_id,)).fetchone() is None:
+                error(404,"ANALYSIS_NOT_FOUND","分析任务不存在。")
+            return {"job_id":job_id,"dispatch_receipt":receipts.summary(db,job_id),"events":receipts.history(db,job_id),
+                    "legacy_missing_receipt":not bool(receipts.history(db,job_id))}
+    except sqlite3.Error:
+        error(503,"RECEIPT_UNAVAILABLE","分析凭据记录暂不可回读。")
