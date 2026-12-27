@@ -185,6 +185,10 @@ def _generated(case, rule):
 
 
 def _explicit_guard(conn, case, revision=None):
+    # Finite owner Enter intent must never fall through to the ordinary strict
+    # browser or API replay, even if it somehow came from a legacy definition.
+    if any(step.get("action")=="enter" for step in case.get("steps",[]) if isinstance(step,dict)):
+        error(409,"ORACLE_EVIDENCE_LANE_UNAVAILABLE","回车提交只能在经批准的独立业主执行通道运行。")
     if not _table(conn,"v2_knowledge_requirements"):
         return
     from .v2_knowledge import parse_requirement_ref, _view
@@ -211,9 +215,37 @@ def _explicit_guard(conn, case, revision=None):
 
 
 def validate_case_oracle(conn, case):
-    """Approval-time hook; caller owns its existing write transaction."""
-    if _case_refs(case):
-        _explicit_guard(conn,case)
+    """Approval-time hook; caller owns its existing write transaction.
+    Only concrete local startup bindings can authorize an owner operation.
+    All ordinary generated/manual case paths retain the original checks.
+    """
+    refs=_case_refs(case)
+    owner_enter=any(step.get("action")=="enter" for step in case.get("steps",[]) if isinstance(step,dict))
+    if not refs and not owner_enter:
+        return
+    if len(refs)==1 and _table(conn,"v2_knowledge_requirements"):
+        from .v2_knowledge import parse_requirement_ref, _view
+        ident,version=parse_requirement_ref(next(iter(refs)))
+        row=conn.execute("SELECT * FROM v2_knowledge_requirements WHERE project_id=? AND requirement_id=? AND requirement_version=?",
+                         (case["project_id"],ident,version)).fetchone()
+        if row is not None:
+            rule=_view(row)
+            if (rule.get("oracle_contract") or {}).get("comparator_id")==OPERATION_COMPARATOR:
+                try:
+                    from .qualified_owner_context import OwnerBindings,current_owner_bindings
+                    from .v2_projects import _lookup,_metadata
+                    bindings=current_owner_bindings()
+                    if type(bindings) is OwnerBindings:
+                        project=_metadata(_lookup(conn,case["project_id"],rule["revision"]))
+                        validate_qualified_operation_case(conn,project,case,owner_runtime=bindings.owner_runtime)
+                        return
+                except ImportError:
+                    pass
+    # Only the concrete qualified branch above may approve an Enter intent;
+    # no free-text/manual/AI or other comparator reference is sufficient.
+    if owner_enter:
+        error(409,"ORACLE_EVIDENCE_LANE_UNAVAILABLE","回车意图只能由已登记的独立业主执行器核验批准。")
+    _explicit_guard(conn,case)
 
 def execution_target_digest(project):
     from importlib.util import find_spec
@@ -384,3 +416,230 @@ def revalidate_frozen_selected_oracles(project,cases,scope,execution_plans=None)
                     error(409,"ORACLE_SCOPE_UNTRUSTED","所选独立规则或证据要求在排队期间改变。")
         if frozen:
             error(409,"ORACLE_SCOPE_UNTRUSTED","冻结的所选独立规则未完整重新核验。")
+
+
+OPERATION_PHASES = ("baseline","same_first","same_second","after_duplicate","detail","new_operation","after_new")
+OPERATION_ASSERTION_ID = "oracle:operation_key"
+_OPERATION_SCOPE_KEYS = ("project_id","revision","run_id","case_id","case_version","rule_digest","plan_digest","target_build")
+
+
+def _operation_expiry(plan):
+    from datetime import datetime, timezone
+    try:
+        expiry=datetime.fromisoformat(plan["expires_at"].replace("Z","+00:00"))
+        if expiry.tzinfo is None:
+            raise ValueError
+        return expiry.astimezone(timezone.utc)
+    except (KeyError,ValueError,TypeError,AttributeError):
+        error(409,"ORACLE_OWNER_PLAN_INVALID","独立通道的冻结计划有效期无效。")
+
+
+def _owner_source(conn, project, case):
+    from .v2_knowledge import _view, parse_requirement_ref
+    refs=_case_refs(case)
+    if len(refs)!=1 or not _table(conn,"v2_knowledge_requirements"):
+        error(409,"ORACLE_OWNER_RULE_UNBOUND","独立操作仅接受一条固定版本、已批准的操作键不变量。")
+    ident,version=parse_requirement_ref(next(iter(refs)))
+    item=conn.execute("""SELECT * FROM v2_knowledge_requirements WHERE project_id=? AND requirement_id=? AND requirement_version=?""",
+                      (project["project_id"],ident,version)).fetchone()
+    if item is None:
+        error(409,"ORACLE_OWNER_RULE_UNBOUND","没有可核验的独立操作键规则。")
+    rule=_view(item)
+    contract=rule.get("oracle_contract") or {}
+    active=conn.execute("""SELECT review_state,requirement_version FROM v2_knowledge_requirements
+      WHERE project_id=? AND revision=? AND requirement_id=? AND review_state IN ('approved','retired')
+      ORDER BY requirement_version DESC LIMIT 1""",(project["project_id"],project["revision"],ident)).fetchone()
+    receipt=_receipt(conn,rule)
+    if (contract.get("comparator_id")!=OPERATION_COMPARATOR or rule["revision"]!=project["revision"] or
+            active is None or active["review_state"]!="approved" or active["requirement_version"]!=version or
+            rule.get("review_state")!="approved" or rule.get("unknowns") or rule.get("conflicts") or
+            not _verify_rule(rule) or not receipt):
+        error(409,"ORACLE_CONTRACT_STALE","操作键不变量或独立批准回执失效。")
+    # Re-normalize the specific registered comparator, reject changed inputs.
+    normalized=normalize_contract(contract)
+    if normalized!=contract:
+        error(409,"ORACLE_CONTRACT_STALE","操作键不变量不符合冻结的比较器版本。")
+    return rule,contract,receipt
+
+
+def _prepare_owner_operation(conn, project, case, plan, *, run_id, target_build, now=None):
+    """Only trusted server-side code calls this after obtaining the approved
+    case and fixed owner plan from local storage, never directly from HTTP."""
+    from datetime import datetime, timezone
+    from .v2_cases import rule_digest
+    from .execution_plan import OWNER, SCHEMA, _digest, owner_policy_digest
+    now=now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        error(409,"ORACLE_OWNER_PLAN_INVALID","计划时钟须为具时区时间。")
+    expected_scope={"project_id":project["project_id"],"revision":project["revision"],
+        "run_id":run_id,"case_id":case.get("case_id"),"case_version":case.get("case_version"),
+        "rule_digest":case.get("rule_digest"),"plan_digest":plan.get("plan_digest") if isinstance(plan,dict) else None,
+        "target_build":target_build}
+    from .observation_contract import validate_scope, identifier, digest_valid
+    try:
+        policy=owner_policy_digest(plan["qualification_digest"],plan["allowed_origin_ids"],plan["action_manifest_digest"])
+    except (KeyError,ValueError,TypeError,AttributeError):
+        error(409,"ORACLE_OWNER_PLAN_INVALID","独立业主执行计划与已登记隔离策略不一致。")
+    if (not isinstance(plan,dict) or plan.get("schema")!=SCHEMA or plan.get("lane")!=OWNER or
+            not validate_scope(expected_scope) or not all(digest_valid(expected_scope[k]) for k in ("rule_digest","plan_digest","target_build"))
+            or case.get("review_state")!="approved" or case.get("project_id")!=project["project_id"] or
+            rule_digest(case)!=case.get("rule_digest") or any(plan.get(k)!=expected_scope[k] for k in
+                ("project_id","revision","case_id","case_version","rule_digest","plan_digest")) or
+            plan.get("target_digest")!=execution_target_digest(project) or plan.get("policy_digest")!=policy or
+            plan.get("run_id")!=run_id or plan.get("target_build")!=target_build or
+            not identifier(plan.get("registration_id")) or not all(digest_valid(plan.get(k))
+                for k in ("approval_digest","qualification_digest","action_manifest_digest")) or
+            not identifier(plan.get("role_ref")) or
+            _digest({k:v for k,v in plan.items() if k!="plan_digest"})!=plan["plan_digest"] or
+            now>=_operation_expiry(plan)):
+        error(409,"ORACLE_OWNER_PLAN_INVALID","独立通道的案例、目标、策略或计划已改变、未确认或过期。")
+    rule,contract,receipt=_owner_source(conn,project,case)
+    op=contract["operation_key"]
+    keys=[digest(op["same_key"]),digest(op["new_key"])]
+    actions=plan.get("owner_actions")
+    client_phases=["same_first","same_second","detail","new_operation"]
+    if (not isinstance(actions,list) or len(actions)!=4 or not all(isinstance(a,dict) for a in actions) or
+            [action.get("phase") for action in actions]!=client_phases or
+            _digest(actions)!=plan["action_manifest_digest"] or actions[0].get("role_ref")!=plan["role_ref"] or
+            any(action.get("operation_key_digest")!=(keys[1] if phase=="new_operation" else keys[0]) or
+                not identifier(action.get("role_ref")) or not identifier(action.get("step_id")) or
+                action.get("gesture_kind") not in ({"NAVIGATE","RELOAD","NATIVE_CLICK","NATIVE_ENTER","JS_CLICK"} if phase=="detail" else
+                                                  {"NATIVE_CLICK","NATIVE_ENTER","JS_CLICK"})
+                for phase,action in zip(client_phases,actions))):
+        error(409,"ORACLE_OWNER_ACTIONS_UNBOUND","操作键不变量需要四个按序绑定的实际 UI 动作、分别批准的角色及两个操作键；不得以接口替换。")
+    enter_steps={step["step_id"] for step in case.get("steps",[]) if step.get("action")=="enter"}
+    if not enter_steps<={action["step_id"] for action in actions if action["gesture_kind"]=="NATIVE_ENTER"}:
+        error(409,"ORACLE_OWNER_ACTIONS_UNBOUND","已登记的回车步骤须逐个绑定真实回车手势，不得遗漏或替代。")
+    expected={"initial_count":op["initial_count"],"after_duplicate_count":op["after_duplicate_count"],
+            "after_new_key_count":op["after_new_key_count"],"key_digests":keys}
+    payload={"schema":MANIFEST_SCHEMA,**expected_scope,"selected":True,
+        "requirement_id":rule["requirement_id"],"requirement_version":rule["requirement_version"],
+        "requirement_digest":rule["requirement_digest"],"source_ref":rule["reference"],"source_digest":digest(rule["source"]),
+        "source_kind":contract["source_kind"],"approver_ref":receipt["approver_ref"],
+        "approval_receipt_id":receipt["receipt_id"],"approved_at":receipt["recorded_at"],
+        "approval_identity":"declared_local_operator","approval_receipt_digest":digest(receipt),
+        "comparator_id":OPERATION_COMPARATOR,"comparator_version":contract["comparator_version"],
+        "input_digest":digest({"steps":case.get("steps",[]),"preconditions":case.get("preconditions",[])}),
+        "expected_digest":digest(expected),"operation_key_digests":keys,
+        "operation_expected_counts":{k:v for k,v in expected.items() if k!="key_digests"},
+        "required_evidence":[{"assertion_id":OPERATION_ASSERTION_ID,"kind":"operation_key_uniqueness","phases":list(OPERATION_PHASES)}],
+        "required_source_kinds":contract["required_evidence"],
+        "allowed_delay_ms":contract["allowed_delay_ms"],"unit":contract.get("unit"),"precision":contract.get("precision"),
+        "timezone":contract.get("timezone"),"target_digest":plan["target_digest"],"policy_digest":plan["policy_digest"],
+        "lane":OWNER,"role_ref":plan["role_ref"],"trigger_kind":plan["trigger_kind"],"plan_expires_at":plan["expires_at"],
+        "owner_registration_id":plan["registration_id"],"owner_mode":plan.get("mode"),
+        "owner_approval_digest":plan["approval_digest"],"owner_qualification_digest":plan["qualification_digest"],
+        "action_manifest_digest":plan["action_manifest_digest"],
+        "client_phases":[{k:action[k] for k in ("phase","step_id","gesture_kind","role_ref","operation_key_digest")}
+                         for action in actions],
+        "validity":"PINNED_OPERATION_RULE","explicit_contract":True,
+        "limitations":["仅冻结独立规则；不是实际执行批准凭证、触发证据或业务结论。必须由可信隔离运行端与读取端再次核验。"]}
+    return {**payload,"manifest_digest":digest(payload)}
+
+
+def freeze_owner_operation_oracle(project,case,plan,run_id,target_build,*,now=None):
+    """Prepare digests-only owner invariant. Does not grant execution authority.
+
+    The ordinary public case approval/queue guard remains closed. The caller
+    must separately possess a qualified server-owned runtime to run this plan.
+    """
+    from contextlib import closing
+    from .v2_common import connect
+    with closing(connect()) as conn:
+        conn.execute("BEGIN")
+        return _prepare_owner_operation(conn,project,case,plan,run_id=run_id,target_build=target_build,now=now)
+
+
+def verify_operation_manifest(manifest):
+    """Check the bounded immutable frozen shape, not a dispatch authorization."""
+    from .observation_contract import validate_scope, identifier, digest_valid
+    try:
+        if (not isinstance(manifest,dict) or manifest.get("schema")!=MANIFEST_SCHEMA or
+                manifest.get("validity")!="PINNED_OPERATION_RULE" or manifest.get("explicit_contract") is not True or
+                manifest.get("lane")!="OWNER_TARGET" or manifest.get("comparator_id")!=OPERATION_COMPARATOR or
+                type(manifest.get("comparator_version")) is not int or manifest["comparator_version"]!=1 or
+                manifest.get("source_kind")!="business_invariant" or not validate_scope(manifest) or
+                any(not digest_valid(manifest.get(k)) for k in ("manifest_digest","plan_digest","rule_digest","target_build",
+                    "target_digest","policy_digest","source_digest","requirement_digest","expected_digest","input_digest","approval_receipt_digest")) or
+                not identifier(manifest.get("approval_receipt_id")) or not identifier(manifest.get("role_ref")) or
+                not identifier(manifest.get("owner_registration_id")) or manifest.get("owner_mode") not in {"DRILL","LIVE"} or
+                not all(digest_valid(manifest.get(k)) for k in ("owner_approval_digest","owner_qualification_digest","action_manifest_digest")) or
+                manifest["manifest_digest"]!=digest({k:v for k,v in manifest.items() if k!="manifest_digest"})):
+            return False
+        keys=manifest.get("operation_key_digests")
+        counts=manifest.get("operation_expected_counts")
+        delay=manifest.get("allowed_delay_ms")
+        actions=manifest.get("client_phases");phases=["same_first","same_second","detail","new_operation"]
+        if (not isinstance(actions,list) or len(actions)!=4 or not all(isinstance(a,dict) for a in actions)
+                or [a.get("phase") for a in actions]!=phases):
+            return False
+        if not isinstance(keys,list) or len(keys)!=2:
+            return False
+        if actions[0].get("role_ref")!=manifest["role_ref"] or any(a.get("operation_key_digest")!=(keys[1] if phase=="new_operation" else keys[0]) or
+            not identifier(a.get("role_ref")) or not identifier(a.get("step_id")) or
+            a.get("gesture_kind") not in ({"NAVIGATE","RELOAD","JS_CLICK","NATIVE_CLICK","NATIVE_ENTER"} if phase=="detail"
+                                         else {"JS_CLICK","NATIVE_CLICK","NATIVE_ENTER"})
+            for phase,a in zip(phases,actions)):
+            return False
+        return (isinstance(keys,list) and len(keys)==2 and all(digest_valid(k) for k in keys) and keys[0]!=keys[1]
+            and isinstance(counts,dict) and set(counts)=={"initial_count","after_duplicate_count","after_new_key_count"}
+            and all(type(counts[k]) is int and counts[k]==v for k,v in (("initial_count",0),("after_duplicate_count",1),("after_new_key_count",1)))
+            and manifest["expected_digest"]==digest({**counts,"key_digests":keys})
+            and type(delay) is int and 0<=delay<=60000 and manifest["required_evidence"]==[
+                {"assertion_id":OPERATION_ASSERTION_ID,"kind":"operation_key_uniqueness","phases":list(OPERATION_PHASES)}])
+    except (ValueError,TypeError,KeyError,RecursionError):
+        return False
+
+
+def revalidate_owner_operation_oracle(project,case,plan,manifest,*,now=None):
+    """Start-time recheck only the selected frozen rule and approval receipt."""
+    if not verify_operation_manifest(manifest):
+        error(409,"ORACLE_SCOPE_UNTRUSTED","冻结的操作键独立预期范围无法核验。")
+    fresh=freeze_owner_operation_oracle(project,case,plan,run_id=manifest["run_id"],target_build=manifest["target_build"],now=now)
+    if fresh["manifest_digest"]!=manifest["manifest_digest"]:
+        error(409,"ORACLE_SCOPE_UNTRUSTED","操作键规则、审批、目标或执行计划在开始前发生变化。")
+
+def get_approved_owner_operation_rule(project,case):
+    """Exact locally approved independent source for startup registration lookup."""
+    from contextlib import closing
+    from .v2_common import connect
+    with closing(connect()) as conn:
+        conn.execute("BEGIN")
+        rule,_,_=_owner_source(conn,project,case)
+        return rule
+
+
+def _concrete_runtime(owner_runtime):
+    try:
+        from .owner_target import OwnerTargetRuntime
+        return type(owner_runtime) is OwnerTargetRuntime
+    except ImportError:
+        return False
+
+
+def validate_qualified_operation_case(conn,project,case,*,owner_runtime):
+    """Approval only: an independently enrolled LIVE local runtime must
+    permit precisely the proposed case and independently approved rule.
+    No HTTP input can construct the runtime or this qualification.
+    """
+    rule,_,_=_owner_source(conn,project,case)
+    try:
+        allowed=_concrete_runtime(owner_runtime) and owner_runtime.permits_case_approval(project,case,rule) is True
+    except Exception:
+        allowed=False
+    if not allowed:
+        error(409,"ORACLE_EVIDENCE_LANE_UNAVAILABLE","操作键不变量必须由独立批准的隔离执行端登记此固定用例。")
+
+
+def freeze_qualified_operation_manifest(project,case,plan,run_id,target_build,*,owner_runtime,now=None):
+    """Bind a qualified LIVE server-owned owner lane, not a public flag."""
+    rule=get_approved_owner_operation_rule(project,case)
+    try:
+        reg=owner_runtime.find_registration(project,case,rule) if _concrete_runtime(owner_runtime) else None
+        verified=bool(reg and plan.get("registration_id")==reg and plan.get("mode")=="LIVE" and
+                      owner_runtime.verify_owner_plan(plan,project,case,rule) is True)
+    except Exception:
+        verified=False
+    if not verified:
+        error(409,"ORACLE_EVIDENCE_LANE_UNAVAILABLE","未找到实际隔离执行端的当前资格及独立审批。")
+    return freeze_owner_operation_oracle(project,case,plan,run_id,target_build,now=now)

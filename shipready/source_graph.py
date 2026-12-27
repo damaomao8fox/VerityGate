@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import ast
+import re
+import textwrap
 from threading import Lock
 
 from .source_index import SourceIndex, digest, source_ref, stable_id
@@ -47,6 +50,7 @@ class DependencyGraph:
     http_edges: tuple[dict, ...]
     module_edges: tuple[dict, ...]
     unknowns: tuple[str, ...]
+    syntax_hints: dict[str,dict] = field(default_factory=dict)
 
     def matching(self, target: str, *, mounted_only=True) -> tuple[StaticRoute, ...]:
         key = parse_target(target)
@@ -61,6 +65,107 @@ def _has_line(index: SourceIndex, ref_id: str, line: int | None) -> bool:
     s = index.symbols.get(ref_id)
     return (s is not None and s.parse_quality == "static" and s.path in index.source_file_hashes and
             (line is None or type(line) is int and s.start_line <= line <= s.end_line))
+
+
+def _field_name(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$-]{0,79}",value) or re.search(
+            r"password|secret|token|cookie|authorization|api_?key|private_?key",value,re.I):
+        return None
+    return value
+
+
+def _dotted(node):
+    parts=[]
+    while isinstance(node,ast.Attribute):
+        if len(parts)>=8:return None
+        parts.append(node.attr);node=node.value
+    return ".".join([node.id,*reversed(parts)]) if isinstance(node,ast.Name) else None
+
+
+def symbol_syntax(index,ref):
+    """Bounded return/field/predicate syntax. This is not dynamic data-flow."""
+    if ref.symbol=="<module>" or ref.parse_quality!="static" or ref.end_line-ref.start_line>500:
+        return {}
+    if ref.language in {"javascript","typescript"}:
+        raw=ref.syntax_hints
+        return {"result_calls":[{"line":r["line"],"name":r.get("name"),"field":_field_name(r.get("field"))}
+                                  for r in raw.get("result_calls",[])[:100] if isinstance(r,dict) and
+                                  type(r.get("line")) is int and ref.start_line<=r["line"]<=ref.end_line],
+                "fields":[x for v in raw.get("fields",[])[:60] if (x:=_field_name(v))],
+                **{key:raw.get(key) is True for key in ("guard","calculation","pass_through","mutation")}}
+    if ref.language!="python":return {}
+    try:
+        text=index.snippet(ref)
+        if len(text)>80_000:return {}
+        tree=ast.parse(textwrap.dedent(text))
+        fn=next((n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))),None)
+        if fn is None:return {}
+        local={}
+        for stmt in fn.body:
+            if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name):
+                name=stmt.targets[0].id
+                local[name]=None if name in local else stmt.value
+            elif isinstance(stmt,ast.AnnAssign) and isinstance(stmt.target,ast.Name):
+                name=stmt.target.id
+                local[name]=None if name in local else stmt.value
+        # Any additional assignment (branch or loop) makes that local value
+        # ambiguous. Do not turn it into a result dependency.
+        assignments=defaultdict(int)
+        stack=list(fn.body);nodes=[]
+        while stack and len(nodes)<4000:
+            node=stack.pop()
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):continue
+            nodes.append(node)
+            if isinstance(node,ast.Name) and isinstance(node.ctx,(ast.Store,ast.Del)):assignments[node.id]+=1
+            stack.extend(ast.iter_child_nodes(node))
+        if stack:return {}
+        local={name:value for name,value in local.items() if assignments[name]==1 and value is not None}
+        result=[];fields=set()
+        def mark(node,field=None,seen=None,depth=0):
+            seen=set() if seen is None else seen
+            if node is None or depth>10 or len(seen)>200 or id(node) in seen:return
+            seen.add(id(node))
+            if isinstance(node,ast.Call) and len(result)<100:
+                result.append({"name":_dotted(node.func),"line":ref.start_line+node.lineno-1,"field":field})
+            if isinstance(node,ast.Dict):
+                for k,v in zip(node.keys,node.values):
+                    key=_field_name(k.value) if isinstance(k,ast.Constant) else None
+                    if key and len(fields)<60:fields.add(key)
+                    mark(v,key or field,seen,depth+1)
+                return
+            if isinstance(node,ast.Name):
+                source=local.get(node.id)
+                if source is not None and getattr(source,"lineno",0)<node.lineno:
+                    mark(source,field,seen,depth+1)
+                return
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):return
+            for child in ast.iter_child_nodes(node):
+                mark(child,field,seen,depth+1)
+        for node in nodes:
+            if isinstance(node,ast.Return):mark(node.value)
+        body=[n for n in fn.body if not (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str))]
+        return {"result_calls":result,"fields":sorted(fields),
+                "guard":any(isinstance(n,(ast.If,ast.IfExp,ast.Compare,ast.Raise)) for n in nodes),
+                "calculation":any(isinstance(n,ast.BinOp) for n in nodes),
+                "mutation":any(isinstance(n,(ast.Attribute,ast.Subscript)) and isinstance(n.ctx,(ast.Store,ast.Del)) for n in nodes),
+                "pass_through":len(body)==1 and isinstance(body[0],ast.Return) and isinstance(body[0].value,ast.Call)}
+    except (SyntaxError,ValueError,RecursionError,TypeError):
+        return {}
+
+
+def _annotate_result_edge(edge,hints,index):
+    """Label the explicit return expression at its call site, not value lineage."""
+    rows=hints.get(edge["from_ref_id"],{}).get("result_calls",[])
+    call_name=edge.get("call_name")
+    matches=[r for r in rows if r["line"]==edge.get("line") and (not call_name or r.get("name")==call_name)]
+    if not call_name and len(matches)!=1:
+        return edge
+    if not matches:return edge
+    result={**edge,"result_dependency_candidate":True}
+    names={r.get("field") for r in matches}
+    if len(names)==1 and None not in names:
+        result["result_field_candidates"]=sorted(names)
+    return result
 
 
 def build_dependency_graph(index: SourceIndex) -> DependencyGraph:
@@ -140,14 +245,15 @@ def build_dependency_graph(index: SourceIndex) -> DependencyGraph:
     calls=[edge for edge in index.edges if not shadowed_global(edge)]
     if any(shadowed_global(edge) for edge in index.edges):
         unknowns.append("局部变量可能遮蔽全局导入，原静态候选已省略。")
+    syntax={s.ref_id:symbol_syntax(index,s) for s in index.symbols.values() if s.parse_quality=="static"}
     graph = DependencyGraph(
-        routes, indexed,
-        tuple(edge for edge in [*calls,*receivers] if _has_line(index, edge["from_ref_id"], edge["line"]) and
-              _has_line(index, edge["to_ref_id"], None)),
+        routes,indexed,
+        tuple(_annotate_result_edge(edge,syntax,index) for edge in [*calls,*receivers] if
+              _has_line(index,edge["from_ref_id"],edge["line"]) and _has_line(index,edge["to_ref_id"],None)),
         tuple(links),
         tuple(edge for edge in index.module_edges if _has_line(index, edge["from_ref_id"], edge["line"]) and
               _has_line(index, edge["to_ref_id"], None)),
-        tuple(dict.fromkeys(unknowns)),
+        tuple(dict.fromkeys(unknowns)),syntax,
     )
     with _LOCK:
         _CACHE[key] = (index, graph)

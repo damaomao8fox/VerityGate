@@ -105,6 +105,12 @@ def record(db,row,event,*,provider=None,dispatch_digest=None,response_digest=Non
     elif event not in ("prepared","recovery_started"):
         return False
     if provider not in PROVIDERS:raise ValueError("Unknown dispatch provider")
+    if not isinstance(row["input_digest"],str) or not HEX.fullmatch(row["input_digest"]):
+        raise ValueError("Invalid input digest")
+    if event=="recovery_started" and (provider!="SOL_AGENT" or
+            not isinstance(recovery_of,str) or not re.fullmatch(r"attempt_agentanalysis_[a-f0-9]{32}",recovery_of)):
+        raise ValueError("Unbound replay")
+    if event=="prepared" and recovery_of is not None:raise ValueError("Fresh dispatch cannot be a replay")
     for digest in (dispatch_digest,response_digest):
         if digest is not None and not HEX.fullmatch(digest):raise ValueError("Invalid dispatch digest")
     evidence=evidence or {};timings=timings or {}
@@ -112,11 +118,30 @@ def record(db,row,event,*,provider=None,dispatch_digest=None,response_digest=Non
                "worker_submission_received","operator_witness_declared","operator_witness_reused","response_digest_kind","cache_reused",
                "program_only","replay","recovery_digest_sealed","external_model_identity_verified",
                "reason_code"}
-    if set(evidence)-permitted or any(type(v) not in (bool,int,str,type(None)) for v in evidence.values()):
+    if set(evidence)-permitted:
         raise ValueError("Invalid dispatch evidence fields")
+    bools=permitted-{"process_exit_code","response_digest_kind","reason_code"}
+    if any(type(evidence[key]) is not bool for key in bools&evidence.keys()):
+        raise ValueError("Invalid dispatch evidence flag")
+    if "process_exit_code" in evidence and type(evidence["process_exit_code"]) is not int:
+        raise ValueError("Invalid process exit observation")
+    if evidence.get("response_digest_kind") not in (None,"cli_utf8_result_file","canonical_worker_json",
+            "operator_sealed_canonical_json","canonical_validated_adapter_output"):
+        raise ValueError("Unknown response digest source")
+    if "reason_code" in evidence and (not isinstance(evidence["reason_code"],str) or
+            not re.fullmatch(r"[A-Z0-9_]{1,64}",evidence["reason_code"])):
+        raise ValueError("Invalid reason code")
+    if evidence.get("external_model_identity_verified"):
+        raise ValueError("This ledger cannot independently attest external model identity")
+    if provider!="CODEX_CLI" and event in ("process_started","process_exited"):
+        raise ValueError("Non-CLI dispatch has no observed subprocess")
+    if provider!="SOL_AGENT" and any(evidence.get(k) for k in ("operator_claimed","operator_witness_declared","operator_witness_reused","replay")):
+        raise ValueError("Operator attestation is not an inline provider observation")
     timing_keys={"queue_ms","operator_handoff_ms","validation_ms","lifecycle_ms","inference_ms","process_ms","provider_roundtrip_ms","total_wall_ms","recovery_gap_ms"}
     if set(timings)-timing_keys or any(v is not None and (type(v) is not int or v<0) for v in timings.values()):
         raise ValueError("Invalid dispatch timings")
+    if timings.get("inference_ms") is not None:
+        raise ValueError("Actual external inference duration is not measured by this dispatch ledger")
     db.execute("""INSERT INTO v2_dispatch_receipts
         (provider,job_id,attempt_id,project_id,revision,run_id,case_id,task,event,input_digest,dispatch_digest,
          response_digest,recovery_of,execution_evidence,validation_status,timings,recorded_at)

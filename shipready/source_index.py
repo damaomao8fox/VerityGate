@@ -26,7 +26,7 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_FILE_BYTES = 384 * 1024
 MAX_SYMBOLS = 1200
 MAX_CALLS = 6000
-PARSER_VERSION = "source-index-v5-repeat-anchors-20261227"
+PARSER_VERSION = "source-index-v6-observation-chain-20261227"
 _SOURCE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm", ".vue"}
 _JS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}
 _CACHE: OrderedDict[tuple, "SourceIndex"] = OrderedDict()
@@ -80,6 +80,7 @@ class Symbol:
     request_literals: list[dict] = field(default_factory=list)
     request_dynamic: bool = False
     dom_targets_raw: set[str] = field(default_factory=set)
+    syntax_hints: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -226,7 +227,7 @@ for (const input of inputs) {
   const line = pos => sf.getLineAndCharacterOfPosition(Math.min(Math.max(pos,0), sf.end)).line + 1 + input.offset;
   const rows = [{name:'<module>', local_name:'<module>', start:1+input.offset,
     end:line(Math.max(0,sf.end-1)),calls:[],targets:[],exported:[],parent:null}];
-  const imports = [], explicitExports = [], warnings = [], actions = [];
+  const imports = [], explicitExports = [], reexports = [], warnings = [], actions = [];
   const warn = msg => { if(!warnings.includes(msg)) warnings.push(msg); };
   const pushTarget = (row,t) => {
     if(t && !row.targets.includes(t)) {
@@ -318,7 +319,8 @@ for (const input of inputs) {
   };
   function pre(n) {
     if(--remainingNodes < 0) { warn('语法节点预算超限'); return; }
-    if((ts.isParameter(n)||ts.isFunctionDeclaration(n)||ts.isClassDeclaration(n))&&n.name&&ts.isIdentifier(n.name))aliasCount(n.name.text);
+    if((ts.isParameter(n)||ts.isFunctionDeclaration(n)||ts.isClassDeclaration(n)||ts.isImportClause(n)||
+        ts.isImportSpecifier(n)||ts.isNamespaceImport(n)||ts.isBindingElement(n))&&n.name&&ts.isIdentifier(n.name))aliasCount(n.name.text);
     if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
       aliasCount(n.name.text);
       const to=nativeListenerTarget(n.initializer);
@@ -340,7 +342,7 @@ for (const input of inputs) {
   };
   const actionBinding=(receiver,event,handler,n,current)=>{
     const to=actionTarget(receiver);
-    if(!to||!['click','submit'].includes(event)||!handler)return;
+    if(!to||!['click','submit','change','input'].includes(event)||!handler)return;
     const row={target:to,event,owner:current.name,line:line(n.getStart(sf))};
     const handlerName=nameOf(handler);
     if(handlerName)row.handler=handlerName;
@@ -350,31 +352,105 @@ for (const input of inputs) {
     if(remainingActions--<=0){warn('事件绑定索引达到预算');return;}
     actions.push(row);
   };
+  const fieldKey=n=>{
+    const word=n&&(ts.isIdentifier(n)||ts.isStringLiteralLike(n))?n.text:null;
+    return word&&word.length<=80&&/^[A-Za-z_$][A-Za-z0-9_$-]*$/.test(word)&&
+      !/(password|secret|token|cookie|authorization|api_?key|private_?key)/i.test(word)?word:null;
+  };
+  const hints=row=>(row.syntax_hints??={result_calls:[],fields:[],local_names:[],guard:false,calculation:false,pass_through:false,mutation:false});
+  function bindLocal(row,name){
+    if(!name||row.name==='<module>')return;
+    if(ts.isIdentifier(name)){
+      const h=hints(row);
+      if(h.local_names.length<200&&!h.local_names.includes(name.text))h.local_names.push(name.text);
+      else if(h.local_names.length>=200)h.scope_unknown=true;
+    }else if(ts.isObjectBindingPattern(name)||ts.isArrayBindingPattern(name)){
+      for(const e of name.elements)if(ts.isBindingElement(e))bindLocal(row,e.name);
+    }
+  }
+  const scopeConsts=new Map();
+  function markResult(root,row,field=null,seen=new Set(),depth=0){
+    if(!root||depth>10||seen.size>200)return;
+    if(seen.has(root))return;
+    seen.add(root);
+    const h=hints(row);
+    if(ts.isCallExpression(root)){
+      const name=nameOf(root.expression);
+      if(name&&h.result_calls.length<100)h.result_calls.push({name,line:line(root.getStart(sf)),field});
+    }
+    if(ts.isObjectLiteralExpression(root)){
+      for(const item of root.properties){
+        if(ts.isPropertyAssignment(item)){
+          const key=fieldKey(item.name);
+          if(key&&h.fields.length<60&&!h.fields.includes(key))h.fields.push(key);
+          markResult(item.initializer,row,key||field,seen,depth+1);
+        }else if(ts.isShorthandPropertyAssignment(item)){
+          const key=fieldKey(item.name);
+          if(key&&h.fields.length<60&&!h.fields.includes(key))h.fields.push(key);
+          markResult(item.name,row,key||field,seen,depth+1);
+        }
+      }
+      return;
+    }
+    if(ts.isIdentifier(root)){
+      const values=scopeConsts.get(row)||new Map(),entry=values.get(root.text);
+      if(entry&&entry!==false)markResult(entry,row,field,seen,depth+1);
+      return;
+    }
+    if(ts.isArrowFunction(root)||ts.isFunctionExpression(root)||ts.isFunctionDeclaration(root))return;
+    ts.forEachChild(root,child=>markResult(child,row,field,seen,depth+1));
+  }
+  function syntax(n,row){
+    if(ts.isVariableDeclaration(n))bindLocal(row,n.name);
+    if(ts.isVariableDeclaration(n)&&ts.isIdentifier(n.name)&&(n.parent.flags&ts.NodeFlags.Const)&&n.initializer){
+      const values=scopeConsts.get(row)||new Map();
+      values.set(n.name.text,values.has(n.name.text)?false:n.initializer);scopeConsts.set(row,values);
+    }
+    if(ts.isReturnStatement(n)&&n.expression)markResult(n.expression,row);
+    if(ts.isIfStatement(n)||ts.isConditionalExpression(n)||ts.isThrowStatement(n))hints(row).guard=true;
+    if(ts.isBinaryExpression(n)){
+      const op=n.operatorToken.kind;
+      if([ts.SyntaxKind.EqualsEqualsToken,ts.SyntaxKind.EqualsEqualsEqualsToken,ts.SyntaxKind.ExclamationEqualsToken,
+          ts.SyntaxKind.ExclamationEqualsEqualsToken,ts.SyntaxKind.LessThanToken,ts.SyntaxKind.GreaterThanToken,
+          ts.SyntaxKind.LessThanEqualsToken,ts.SyntaxKind.GreaterThanEqualsToken].includes(op))hints(row).guard=true;
+      if([ts.SyntaxKind.PlusToken,ts.SyntaxKind.MinusToken,ts.SyntaxKind.AsteriskToken,
+          ts.SyntaxKind.SlashToken,ts.SyntaxKind.PercentToken].includes(op))hints(row).calculation=true;
+      if(op>=ts.SyntaxKind.FirstAssignment&&op<=ts.SyntaxKind.LastAssignment&&
+         (ts.isPropertyAccessExpression(n.left)||ts.isElementAccessExpression(n.left)))hints(row).mutation=true;
+    }
+  }
   function visit(n,current,prefix) {
     if(--remainingNodes < 0) { warn('语法节点预算超限'); return; }
     if (ts.isImportDeclaration(n) && ts.isStringLiteralLike(n.moduleSpecifier)) {
       const spec=n.moduleSpecifier.text, c=n.importClause;
-      if(c) {
+      if(c&&!c.isTypeOnly) {
         if(c.name) imports.push({local:c.name.text,imported:'default',spec,line:line(n.getStart(sf))});
         if(c.namedBindings && ts.isNamespaceImport(c.namedBindings)) imports.push({local:c.namedBindings.name.text,imported:'*',spec,line:line(n.getStart(sf))});
         if(c.namedBindings && ts.isNamedImports(c.namedBindings)) for(const e of c.namedBindings.elements)
-          imports.push({local:e.name.text,imported:(e.propertyName||e.name).text,spec,line:line(n.getStart(sf))});
+          if(!e.isTypeOnly)imports.push({local:e.name.text,imported:(e.propertyName||e.name).text,spec,line:line(n.getStart(sf))});
       }
     }
-    if(ts.isExportDeclaration(n) && n.exportClause && ts.isNamedExports(n.exportClause)) {
-      for(const e of n.exportClause.elements) {
-        if(!n.moduleSpecifier) explicitExports.push({local:(e.propertyName||e.name).text,as:e.name.text});
-        else warnings.push('无法解析重复导出链');
-      }
+    if(ts.isExportDeclaration(n)&&!n.isTypeOnly) {
+      if(n.exportClause&&ts.isNamedExports(n.exportClause)){
+        for(const e of n.exportClause.elements){
+          if(e.isTypeOnly)continue;
+          if(!n.moduleSpecifier)explicitExports.push({local:(e.propertyName||e.name).text,as:e.name.text});
+          else if(ts.isStringLiteralLike(n.moduleSpecifier)&&n.moduleSpecifier.text.startsWith('.')&&reexports.length<200)
+            reexports.push({imported:(e.propertyName||e.name).text,exported:e.name.text,spec:n.moduleSpecifier.text,line:line(n.getStart(sf))});
+          else warn('无法解析重复导出链');
+        }
+      }else if(n.moduleSpecifier)warn('动态或通配重导出未解析');
     }
     if(ts.isExportAssignment(n) && ts.isIdentifier(n.expression)) explicitExports.push({local:n.expression.text,as:'default'});
     if (ts.isClassDeclaration(n) || ts.isClassExpression(n)) {
+      if(ts.isClassDeclaration(n)&&n.name)bindLocal(current,n.name);
       const c=n.name ? n.name.text : 'class@'+line(n.getStart(sf));
       ts.forEachChild(n,x=>visit(x,current,prefix+c+'.')); return;
     }
     const isFn=ts.isFunctionDeclaration(n)||ts.isFunctionExpression(n)||ts.isArrowFunction(n)||ts.isMethodDeclaration(n)||
       ts.isGetAccessorDeclaration(n)||ts.isSetAccessorDeclaration(n)||ts.isConstructorDeclaration(n);
     if(isFn && n.body) {
+      if(ts.isFunctionDeclaration(n)&&n.name)bindLocal(current,n.name);
       if(--remainingSymbols < 0) { warn('符号预算超限'); return; }
       let local=n.name&&n.name.getText(sf);
       if((ts.isArrowFunction(n)||ts.isFunctionExpression(n)) && n.parent && (ts.isVariableDeclaration(n.parent)||ts.isPropertyAssignment(n.parent))) local=n.parent.name.getText(sf);
@@ -387,13 +463,20 @@ for (const input of inputs) {
       const row={name:prefix+local,local_name:local,start:line(startNode.getStart(sf)),end:line(Math.max(startNode.getStart(sf),n.end-1)),
         calls:[],targets:[],exported:[],parent:current.name};
       if(has(exportNode,ts.SyntaxKind.ExportKeyword)) row.exported.push(has(exportNode,ts.SyntaxKind.DefaultKeyword)?'default':local);
-      rows.push(row); visit(n.body,row,prefix+local+'.'); return;
+      rows.push(row);
+      for(const arg of n.parameters||[])bindLocal(row,arg.name);
+      if(ts.isArrowFunction(n)&&!ts.isBlock(n.body))markResult(n.body,row);
+      if(ts.isArrowFunction(n)&&!ts.isBlock(n.body)&&ts.isCallExpression(n.body))hints(row).pass_through=true;
+      if(ts.isBlock(n.body)&&n.body.statements.length===1&&ts.isReturnStatement(n.body.statements[0])&&
+         n.body.statements[0].expression&&ts.isCallExpression(n.body.statements[0].expression))hints(row).pass_through=true;
+      visit(n.body,row,prefix+local+'.'); return;
     }
+    syntax(n,current);
     if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression)&&
        n.expression.name.text==='addEventListener'&&n.arguments.length>=2&&n.arguments.length<=3)
       actionBinding(n.expression.expression,literal(n.arguments[0]),n.arguments[1],n,current);
     if(ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.EqualsToken&&
-       ts.isPropertyAccessExpression(n.left)&&['onclick','onsubmit'].includes(n.left.name.text))
+       ts.isPropertyAccessExpression(n.left)&&['onclick','onsubmit','onchange','oninput'].includes(n.left.name.text))
       actionBinding(n.left.expression,n.left.name.text.slice(2),n.right,n,current);
     if(ts.isCallExpression(n) || ts.isNewExpression(n)) {
       const fn=nameOf(n.expression);
@@ -522,8 +605,63 @@ for (const input of inputs) {
         handler_start:line(handler.getStart(sf)),handler_end:line(Math.max(handler.getStart(sf),handler.end-1))});
     else ex.unknown=true;
   }
+  const jsBindings={aliases:[],instances:[],classes:[],class_fields:[],reexports,local_exports:explicitExports};
+  for(const d of decls){
+    if(!ts.isIdentifier(d.name)||bindCount.get(d.name.text)!==1||!(d.parent.flags&ts.NodeFlags.Const)||!d.initializer)continue;
+    const local=d.name.text;
+    if(ts.isNewExpression(d.initializer)){
+      const ctor=nameOf(d.initializer.expression);
+      if(ctor)jsBindings.instances.push({local,ctor,line:line(d.getStart(sf))});
+    }else{
+      const alias=nameOf(d.initializer);
+      if(alias)jsBindings.aliases.push({local,alias,line:line(d.getStart(sf))});
+    }
+  }
+  for(const c of sf.statements){
+    if(!ts.isClassDeclaration(c)||!c.name||bindCount.get(c.name.text)!==1)continue;
+    const cname=c.name.text;
+    const exported=has(c,ts.SyntaxKind.ExportKeyword)?[has(c,ts.SyntaxKind.DefaultKeyword)?'default':cname]:[];
+    for(const e of explicitExports)if(e.local===cname)exported.push(e.as);
+    for(const e of ex.exports)if(e.local===cname)exported.push(e.exported);
+    jsBindings.classes.push({name:cname,exported,line:line(c.getStart(sf))});
+    const fieldWrites=new Map(),constructs=new Map();
+    let dynamicWrite=false;
+    const incr=k=>fieldWrites.set(k,(fieldWrites.get(k)||0)+1);
+    function walkWrites(n){
+      if(ts.isBinaryExpression(n)&&ts.isPropertyAccessExpression(n.left)&&
+         n.left.expression.kind===ts.SyntaxKind.ThisKeyword&&n.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&
+         n.operatorToken.kind<=ts.SyntaxKind.LastAssignment)incr(n.left.name.text);
+      if(ts.isBinaryExpression(n)&&ts.isElementAccessExpression(n.left)&&n.left.expression.kind===ts.SyntaxKind.ThisKeyword&&
+         n.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&n.operatorToken.kind<=ts.SyntaxKind.LastAssignment)dynamicWrite=true;
+      if(ts.isCallExpression(n)&&['Object.assign','Reflect.set','Object.defineProperty'].includes(nameOf(n.expression))&&
+         n.arguments[0]?.kind===ts.SyntaxKind.ThisKeyword)dynamicWrite=true;
+      ts.forEachChild(n,walkWrites);
+    }
+    walkWrites(c);
+    if(dynamicWrite){warn('动态实例属性写入，未猜测接收者');continue;}
+    for(const member of c.members){
+      if(ts.isPropertyDeclaration(member)&&ts.isIdentifier(member.name)&&member.initializer&&ts.isNewExpression(member.initializer)){
+        const ctor=nameOf(member.initializer.expression);
+        incr(member.name.text);if(ctor)constructs.set(member.name.text,{ctor,line:line(member.getStart(sf))});
+      }
+      if(!ts.isConstructorDeclaration(member)||!member.body)continue;
+      for(const stmt of member.body.statements){
+        if(!ts.isExpressionStatement(stmt)||!ts.isBinaryExpression(stmt.expression))continue;
+        const expr=stmt.expression;
+        if(expr.operatorToken.kind!==ts.SyntaxKind.EqualsToken||!ts.isPropertyAccessExpression(expr.left)||
+           expr.left.expression.kind!==ts.SyntaxKind.ThisKeyword||!ts.isNewExpression(expr.right))continue;
+        const ctor=nameOf(expr.right.expression);
+        if(ctor)constructs.set(expr.left.name.text,{ctor,line:line(stmt.getStart(sf))});
+      }
+    }
+    for(const [field,hint] of constructs)if(fieldWrites.get(field)===1)
+      jsBindings.class_fields.push({class_name:cname,field,...hint});
+  }
+  for(const key of ['aliases','instances','classes','class_fields','reexports','local_exports']){
+    if(jsBindings[key].length>200){jsBindings[key]=jsBindings[key].slice(0,200);warn('JS 接收者/别名索引达到预算');}
+  }
   if(ex.imports.length>240) {ex.imports=ex.imports.slice(0,240);ex.unknown=true;}
-  result.push({key:input.key,symbols:rows,imports:imports.slice(0,1200),warnings,express:ex,actions});
+  result.push({key:input.key,symbols:rows,imports:imports.slice(0,1200),warnings,express:ex,actions,js_bindings:jsBindings});
 }
 process.stdout.write(JSON.stringify(result));
 """
@@ -642,7 +780,7 @@ def _make_symbol(project_id: str, revision: str, path: str, text: str, row: dict
                   str(row.get("local_name") or name), list(row.get("calls") or [])[:MAX_CALLS], set(row.get("targets") or []),
                   list(dict.fromkeys(row.get("exported") or [])), bool(row.get("dynamic")), row.get("parent"),
                   str(row.get("parse_quality") or "static"), list(row.get("request_literals") or [])[:120],
-                  bool(row.get("request_dynamic")), set(row.get("targets") or []))
+                  bool(row.get("request_dynamic")), set(row.get("targets") or []), dict(row.get("syntax_hints") or {}))
 
 
 def build_source_index(root: Path, manifest: dict) -> SourceIndex:
@@ -713,6 +851,7 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
     symbols: dict[str, Symbol] = {}
     imports_by_file: dict[str, list[dict]] = defaultdict(list)
     express_metadata: dict[str, dict] = {}
+    js_binding_metadata: dict[str, dict] = {}
     action_metadata: list[tuple[str, dict]] = []
     html_actions: list[tuple[str, int, str, str, str]] = []
     call_budget = MAX_CALLS
@@ -723,6 +862,9 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
         imports_by_file[path].extend(record.get("imports", []))
         if not parse_bad:
             action_metadata.extend((path, action) for action in record.get("actions", []))
+        js_meta=record.get("js_bindings")
+        if not parse_bad and path not in markup and isinstance(js_meta,dict):
+            js_binding_metadata[path]=js_meta
         meta = record.get("express")
         if not parse_bad and path not in markup and meta and any(meta.get(k) for k in ("containers", "imports", "exports")):
             express_metadata[path] = meta
@@ -765,7 +907,7 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
             if len(matches) == 1:
                 matches[0].targets.add(target)
                 matches[0].dom_targets_raw.add(target)
-                if event in {"click","submit"}:
+                if event in {"click","submit","change","input"}:
                     html_actions.append((page,event_line,target,event,matches[0].ref_id))
             elif matches:
                 warnings.append("HTML 事件处理符号绑定存在歧义：" + page)
@@ -778,10 +920,106 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
             all_targets.update(aliases.get(target, set()))
         symbol.targets = all_targets
 
+    def js_import_paths(path,name):
+        parts=name.split(".")
+        out=[]
+        for binding in imports_by_file[path]:
+            if binding.get("python") or binding.get("local")!=parts[0]:
+                continue
+            modules=_module_candidates(path,binding["spec"],False,set(by_path))
+            if len(modules)!=1:
+                continue
+            exported=binding["imported"]
+            if len(parts)>1:
+                if exported not in {"*","cjs"}:continue
+                exported=".".join(parts[1:])
+            out.append((modules[0],exported))
+        return list(dict.fromkeys(out))
+
+    def js_export_targets(path,name,kind,trail=()):
+        key=(path,name,kind)
+        if len(trail)>=8 or key in trail:return []
+        trail=trail+(key,)
+        meta=js_binding_metadata.get(path,{})
+        if kind=="class":
+            found=[(path,c["name"]) for c in meta.get("classes",[]) if name in c["exported"]]
+        else:
+            found=[r.ref_id for r in by_path[path] if name in r.exported and r.parse_quality=="static"]
+        for row in meta.get("reexports",[]):
+            if row["exported"]!=name:continue
+            modules=_module_candidates(path,row["spec"],False,set(by_path))
+            if len(modules)==1:
+                found.extend(js_export_targets(modules[0],row["imported"],kind,trail))
+        for row in meta.get("local_exports",[]):
+            if row["as"]==name:
+                found.extend(js_local_targets(path,row["local"],kind,trail))
+        return list(dict.fromkeys(found))
+
+    def js_local_targets(path,name,kind,trail=()):
+        key=(path,name,"local_"+kind)
+        if len(trail)>=8 or key in trail:return []
+        trail=trail+(key,)
+        meta=js_binding_metadata.get(path,{})
+        if kind=="class":
+            found=[(path,c["name"]) for c in meta.get("classes",[]) if c["name"]==name]
+        else:
+            found=[r.ref_id for r in by_path[path] if r.symbol==name and r.parse_quality=="static"]
+        for alias in meta.get("aliases",[]):
+            if alias["local"]==name:
+                found.extend(js_local_targets(path,alias["alias"],kind,trail))
+        for dest,exported in js_import_paths(path,name):
+            found.extend(js_export_targets(dest,exported,kind,trail))
+        return list(dict.fromkeys(found))
+
+    def js_instance(path,name,trail=()):
+        key=(path,name)
+        if len(trail)>=8 or key in trail:return []
+        meta=js_binding_metadata.get(path,{})
+        found=[]
+        for row in meta.get("instances",[]):
+            if row["local"]==name:
+                found.extend(js_local_targets(path,row["ctor"],"class"))
+        for alias in meta.get("aliases",[]):
+            if alias["local"]==name:
+                found.extend(js_instance(path,alias["alias"],trail+(key,)))
+        return list(dict.fromkeys(found))
+
     def resolve(caller: Symbol, name: str) -> tuple[Symbol | None, str]:
         if not isinstance(name, str):
             return None, "direct_call"
         parts = name.split(".")
+        if caller.language in {"javascript","typescript"}:
+            # The same module variable can still be used by another function
+            # when a single unrelated function shadows it with a parameter.
+            # Scope-local declaration/parameter wins; do not guess a global.
+            scoped=set(caller.syntax_hints.get("local_names",[]))
+            if caller.syntax_hints.get("scope_unknown") is True:return None,"unresolved"
+            if parts[0] in scoped and parts[0]!="this":
+                nested=[r for r in by_path[caller.path] if len(parts)==1 and r.parent==caller.symbol and
+                        r.local_name==name and r.parse_quality=="static"]
+                if len(nested)==1:return nested[0],"direct_call"
+                return None,"ambiguous" if len(nested)>1 else "unresolved"
+            meta=js_binding_metadata.get(caller.path,{})
+            classes=[]
+            if len(parts)==2 and parts[0]!="this":
+                classes=js_instance(caller.path,parts[0])
+                if not classes:classes=js_local_targets(caller.path,parts[0],"class")
+            elif len(parts)==3 and parts[0]=="this":
+                cname=caller.symbol.split(".")[0]
+                for f in meta.get("class_fields",[]):
+                    if f["class_name"]==cname and f["field"]==parts[1]:
+                        classes.extend(js_local_targets(caller.path,f["ctor"],"class"))
+                classes=list(dict.fromkeys(classes))
+            if classes:
+                matches=[r for path,cls in classes for r in by_path[path] if r.symbol==cls+"."+parts[-1] and r.parse_quality=="static"]
+                if len(classes)==1 and len(matches)==1:return matches[0],"constructed_receiver_call"
+                return None,"ambiguous" if matches or len(classes)>1 else "unresolved"
+            if any(a["local"]==name for a in meta.get("aliases",[])) or js_import_paths(caller.path,name):
+                refs=js_local_targets(caller.path,name,"function")
+                if len(refs)==1:return symbols[refs[0]],"import_alias_call"
+                # Do not fall through to another same-named symbol when an
+                # explicit import/alias could not be uniquely resolved.
+                return None,"ambiguous" if refs else "unresolved_import"
         candidates: list[Symbol] = []
         same = by_path[caller.path]
         if len(parts) == 2 and parts[0] in {"this", "self", "cls"}:
@@ -837,12 +1075,14 @@ def build_source_index(root: Path, manifest: dict) -> SourceIndex:
             edges.append({"edge_id": stable_id("edge", project_id, revision, *key_edge),
                           "from_ref_id": caller.ref_id, "to_ref_id": callee.ref_id,
                           "from_symbol": caller.symbol, "to_symbol": callee.symbol,
-                          "relation": relation, "basis": "static", "path": caller.path, "line": call.get("line")})
+                          "relation": relation, "basis": "static", "path": caller.path, "line": call.get("line"),"call_name":call.get("name")})
     module_edges = []
     module_seen = set()
-    for path, bindings in imports_by_file.items():
+    for path in sorted(set(imports_by_file)|set(js_binding_metadata)):
+        bindings=imports_by_file[path]
         from_modules = [s for s in by_path[path] if s.symbol == "<module>" and s.parse_quality == "static"]
-        for item in bindings:
+        for item in [*bindings,*[{"spec":r["spec"],"line":r["line"]} for r in
+                     js_binding_metadata.get(path,{}).get("reexports",[])]]:
             line = item.get("line")
             if type(line) is not int:
                 continue

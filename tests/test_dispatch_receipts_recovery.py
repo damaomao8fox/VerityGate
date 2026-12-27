@@ -180,6 +180,36 @@ class RecoveryContract(unittest.TestCase):
         self.restart()
         self.call("POST",path+"/recover",self.body(c),409)
 
+    def test_old_t4_contract_response_not_recovered_as_new_contract(self):
+        # Synthetic version transition: issue a sealed older-policy T4 with
+        # controlled proof inputs, then re-enter the current contract. No
+        # actual historical/QA work order or external reply is accessed.
+        from copy import deepcopy
+        self.req={"project_id":self.pid,"revision":self.project["revision"],"task":"T4",
+                  "run_id":"synthetic_run","case_id":"synthetic_primary","cloud_consent":True}
+        data={"case_id":"synthetic_primary","source_binding":"verified","observations":[{"evidence_ids":["obs"]}],
+              "evidence":[{"id":"obs"}],"source_refs":[{"ref_id":"candidate","snippet":"return cost;","evidence_ids":["obs"]}],
+              "related_cases":[],"diagnosis":[],"numeric_witnesses":[]}
+        answer={"suggestions":[],"limitations":["无可安全改动"]}
+
+        def build(_):return deepcopy(data),"synthetic_primary",[],{"case_id":"synthetic_primary"}
+        with patch.object(agent.api,"_build",side_effect=build),patch.object(agent,"_run_proof",return_value={"source_binding":"verified"}),patch.object(agent,"_verified_refs",return_value=True):
+            with patch.object(la,"T4_CONTRACT_REVISION","synthetic_older_t4"):
+                path,c=self.claim()
+                self.seal(path,c,answer)
+            self.restart()
+            self.assertEqual(self.call("GET",path)["status"],"blocked")
+            self.call("POST",path+"/recover",self.body(c,answer),422)
+            self.call("POST",path+"/recover",self.body(c,answer),409)
+            original=self.call("GET",path)
+            self.assertEqual(original["status"],"blocked")
+            self.assertFalse(original["recovery_available"])
+            jobs=self.call("GET",BASE+"/jobs?project_id="+self.pid)
+            attempt=next(j for j in jobs if j["recovery_of"]==c["attempt_id"])
+            self.assertEqual(attempt["status"],"blocked")
+            self.assertEqual(attempt["t4_disposition"]["state"],"RESPONSE_REJECTED")
+            self.assertEqual(attempt["platform_model_calls"],0)
+
     def test_operator_helper_control_keeps_recovery_only_while_available(self):
         preview=self.call("POST",BASE+"/preview",self.req)
         private=operator._create_private_dir(self.root/"operator")

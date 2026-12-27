@@ -174,3 +174,18 @@ def references_match(row: dict, scope: dict, verified_evidence: dict) -> bool:
     if row["source_kind"] == "service_reported" and primary.get("kind") != "runtime_trace":
         return False
     return True
+
+
+# V4 shared internal operation-observation scope. This does not change the
+# legacy Observation/v1 shape. Build/plan/rule digests are frozen identities,
+# not permission or proof of an actual target execution.
+OPERATION_SCOPE_FIELDS = (*SCOPE_FIELDS, "plan_digest", "rule_digest", "target_build")
+
+
+def validate_operation_scope(scope: dict) -> bool:
+    return validate_scope(scope) and all(digest_valid(scope.get(k)) for k in OPERATION_SCOPE_FIELDS[len(SCOPE_FIELDS):])
+
+
+def validate_operation_keys(keys: tuple) -> bool:
+    return (isinstance(keys,tuple) and len(keys)==2 and all(digest_valid(k) for k in keys)
+            and keys[0]!=keys[1])

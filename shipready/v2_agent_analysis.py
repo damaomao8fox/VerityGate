@@ -300,6 +300,20 @@ def _public(row,db=None):
     receipt=data["dispatch_receipt"]
     data["attempt_id"]=receipt["attempt_id"] if receipt else None
     data["recovery_of"]=receipt["recovery_of"] if receipt else None
+    if data["task"]=="T4":
+        # Counts of VALIDATED suggestions, not original raw proposals. A
+        # rejected receipt may still have carried an attempted patch; QA must
+        # count original proposal/acceptance/retest independently.
+        accepted=data["suggestions"] if data["status"]=="complete" else []
+        pairs=sum(row.get("before") is not None and row.get("after") is not None for row in accepted)
+        if data["status"]=="complete":
+            disposition="PATCH_PROPOSED" if pairs else "NO_EXECUTABLE_PATCH"
+        elif data["worker_submission_received"] and data["status"]=="blocked":
+            disposition="RESPONSE_REJECTED"
+        else:disposition="NO_VALIDATED_RESULT"
+        data["t4_disposition"]={"state":disposition,"validated_suggestions":len(accepted),
+                                "validated_patch_pairs":pairs,"isolated_retest_status":"NOT_RECORDED",
+                                "semantic_correctness_verified":False}
     data["recovery_available"]=False
     # A GET only reports availability; never consumes or discloses a ticket.
     if db is not None and reason=="SERVICE_RESTARTED" and not data["submitted_at"] and receipts.has_table(db):
@@ -467,6 +481,21 @@ def _prepare(req):
     if req.task=="T5":
         policy.update(identity["t5_safety"]);before=la.digest(data)
     if policy["mode"]=="model":api._budget(req.task,data,limits)
+    if req.task=="T4":
+        identity["t4_contract_revision"]=la.T4_CONTRACT_REVISION
+        if policy["mode"]=="model":
+            # An optional context cut can remove the evidence attached to an
+            # earlier candidate. Never advertise an unusable source alias.
+            evidence={row["id"] for row in data.get("evidence",[])}
+            before_count=len(data.get("source_refs",[]))
+            data["source_refs"]=[row for row in data.get("source_refs",[]) if evidence&set(row.get("evidence_ids",[]))]
+            permitted={row["ref_id"] for row in data["source_refs"]}
+            data["diagnosis"]=[row for row in data.get("diagnosis",[]) if set(row.get("source_ref_ids",[]))<=permitted]
+            if len(data["source_refs"])<before_count:
+                limits.append("预算后无对应失败证据的源码候选已移除。")
+            if not permitted or not evidence:
+                policy["mode"]="program_blocked"
+                limits.append("预算后缺少绑定失败证据的源码候选，不派发修改建议。")
     if req.task=="T5" and before!=la.digest(data):policy["relations_truncated"]=True
 
     trace_status="not_requested";trace_ids={};trace_summary=[]

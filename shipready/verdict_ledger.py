@@ -336,7 +336,19 @@ def append_review(project_id, revision, run_id, reviewer_ref):
         error(409,"VERDICT_SCOPE_MISMATCH","运行与项目/版本不一致。")
     if run.get("status") not in _TERMINAL:
         error(409,"VERDICT_RUN_NOT_TERMINAL","仅检查终态运行。")
-    projection=project_ledger(run)
+    if "owner_operation_manifest" in run:
+        try:
+            from .qualified_owner_context import current_owner_bindings
+            bindings=current_owner_bindings()
+        except ImportError:
+            bindings=None
+        audit=project_owner_operation_ledger(run,owner_runtime=bindings.owner_runtime if bindings else None,
+            readback_registry=bindings.readback_registry if bindings else None)
+        if not audit.get("scope_digest"):
+            error(409,"VERDICT_SCOPE_UNAVAILABLE","独立业主验收冻结范围未能核验，不补造历史账本。")
+        projection={**audit,"status":"PROJECTED","owner_operation_status":audit["status"]}
+    else:
+        projection=project_ledger(run)
     if projection["status"]!="PROJECTED":
         error(409,"VERDICT_SCOPE_UNAVAILABLE","旧运行或已损坏的冻结范围不能补造历史账本。")
     # All statuses and digests derive from the server recheck, never the
@@ -391,3 +403,55 @@ def review_detail(project_id, revision, run_id, record_id):
         except (ValueError,TypeError,KeyError):
             error(409,"VERDICT_REVIEW_UNTRUSTED","历史复核回执摘要或范围不一致。")
         return {**item,"projection":projection,"historical_only":True,"limitations":["这是当时的复核投影；当前证据状态须另行复验。"]}
+
+
+def project_owner_operation_ledger(record, *, owner_runtime=None, readback_registry=None):
+    """Separate additive owner-operation audit projection; never mutate history.
+
+    Manifest and two-field receipt references are resolved from the server's
+    saved run, not from a request. A current PASS/FAIL exists only after both
+    actual client and independent readback registries reverify all phases.
+    """
+    from .oracle_manifest import OPERATION_ASSERTION_ID, OPERATION_COMPARATOR, verify_operation_manifest
+    from .operation_oracle import evaluate_verified_operation, _plan_matches
+    manifest=record.get("owner_operation_manifest")
+    historical=record.get("owner_operation_recorded")
+    if not isinstance(historical,dict):historical={}
+    base={"schema":SCHEMA,"projection_kind":"READ_ONLY_RECHECK",
+          "run_id":record.get("run_id"),"project_id":record.get("project_id"),"revision":record.get("revision"),
+          "recorded_status":historical.get("status") if historical.get("status") in {"PASS","FAIL","UNKNOWN","BLOCKED","UNVERIFIED"} else None,
+          "recorded_reason_code":historical.get("reason_code"),"recorded_at":record.get("finished_at"),
+          "case_id":None,"case_version":None,"entry":None,"entries":[]}
+    if manifest is None:
+        return {**base,"status":"BLOCKED","reason_code":"OWNER_OPERATION_ORACLE_NOT_COLLECTED","evidence_status":"MISSING"}
+    if (not verify_operation_manifest(manifest) or any(record.get(k)!=manifest.get(k) for k in ("run_id","project_id","revision"))):
+        return {**base,"status":"UNKNOWN","reason_code":"OWNER_OPERATION_MANIFEST_SCOPE_MISMATCH","evidence_status":"UNVERIFIED"}
+    plans=[p for p in record.get("planned_cases",[]) if p.get("case_id")==manifest["case_id"] and
+           p.get("case_version")==manifest["case_version"] and p.get("rule_digest")==manifest["rule_digest"]
+           and p.get("execution_plan_digest")==manifest["plan_digest"]]
+    execution_plans=record.get("execution_plans")
+    if len(plans)!=1 or not isinstance(execution_plans,list) or len(execution_plans)!=1 or not _plan_matches(manifest,execution_plans[0]):
+        return {**base,"status":"UNKNOWN","reason_code":"OWNER_OPERATION_MANIFEST_SCOPE_MISMATCH","evidence_status":"UNVERIFIED"}
+    base.update(case_id=manifest["case_id"],case_version=manifest["case_version"],scope_digest=manifest["manifest_digest"])
+    actual=evaluate_verified_operation(manifest,owner_runtime=owner_runtime,readback_registry=readback_registry,
+                                       phase_refs=record.get("owner_operation_phase_refs"))
+    passed=actual["status"] in {"PASS","FAIL"}
+    # Historical record remains separate even if the current proof vanished.
+    # If current reverified outcome differs from a recorded business verdict,
+    # the discrepancy is unknown, not a rewritten verdict.
+    mismatch=passed and base["recorded_status"] in {"PASS","FAIL"} and base["recorded_status"]!=actual["status"]
+    status="UNKNOWN" if mismatch else actual["status"]
+    reason="OWNER_OPERATION_HISTORICAL_VERDICT_MISMATCH" if mismatch else actual["reason_code"]
+    evidence="COMPLETE" if passed and not mismatch else "MISSING" if status=="BLOCKED" else "UNVERIFIED"
+    entry={"schema":SCHEMA,"run_id":manifest["run_id"],"project_id":manifest["project_id"],"revision":manifest["revision"],
+        "case_id":manifest["case_id"],"case_version":manifest["case_version"],
+        "requirement_id":manifest["requirement_id"],"requirement_version":manifest["requirement_version"],
+        "rule_digest":manifest["rule_digest"],"manifest_digest":manifest["manifest_digest"],
+        "target_digest":manifest["target_digest"],"target_build":manifest["target_build"],"policy_digest":manifest["policy_digest"],
+        "plan_digest":manifest["plan_digest"],"lane":"OWNER_TARGET","assertion_id":OPERATION_ASSERTION_ID,
+        "comparator_id":OPERATION_COMPARATOR,"execution_status":"EXECUTED" if evidence=="COMPLETE" else status,
+        "assertion_status":status,"evidence_status":evidence,"reason_code":reason,
+        "observation_refs":actual.get("evidence_refs",[]) if evidence=="COMPLETE" else [],
+        "recorded_assertion_status":base["recorded_status"],"recorded_at":record.get("finished_at"),"prior_record_id":None}
+    entry["projection_id"]=digest(entry)
+    return {**base,"status":status,"reason_code":reason,"evidence_status":evidence,"entry":entry,"entries":[entry]}

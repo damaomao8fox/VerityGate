@@ -17,6 +17,8 @@ from .v2_common import connect, error, new_id, utc_now
 
 router = APIRouter()
 _ACTIONS = frozenset({"open", "fill", "select", "click", "wait", "reload", "resize", "read_table", "download", "api", "observe", "wait_requests"})
+# Enter is an owner-only finite draft intent, never an AI/generated action.
+_OWNER_DRAFT_ACTIONS = frozenset({"enter"})
 _ASSERTIONS = frozenset({"text", "text_contains", "visible", "row_count", "money_cents", "persisted_text",
                         "repeated_submission", "csv_header", "csv_rows", "no_overflow", "api_status", "api_field"})
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$")
@@ -101,11 +103,11 @@ def _step(row: Any, index: int) -> dict:
     field = f"steps.{index}"
     _require(isinstance(row, dict) and not set(row) - _STEP_FIELDS, "步骤字段无效。", field)
     action = row.get("action")
-    _require(isinstance(action, str) and action in _ACTIONS, "不支持的步骤动作。", field)
+    _require(isinstance(action, str) and action in (_ACTIONS | _OWNER_DRAFT_ACTIONS), "不支持的步骤动作。", field)
     ident = _ident(row.get("step_id", f"s{index+1}"), field+".step_id")
     out = {"step_id": ident, "action": action}
-    target = _target(row, field+".target", action in {"fill", "select", "click", "wait", "read_table", "download", "observe"})
-    _require(target is None or action in {"fill", "select", "click", "wait", "read_table", "download", "observe"}, "该动作不接受定位。", field)
+    target = _target(row, field+".target", action in {"fill", "select", "click", "wait", "read_table", "download", "observe", "enter"})
+    _require(target is None or action in {"fill", "select", "click", "wait", "read_table", "download", "observe", "enter"}, "该动作不接受定位。", field)
     if target is not None:
         out["target"] = target
     if action in {"fill", "select"}:
@@ -289,7 +291,9 @@ def _validate_approval(d: dict) -> None:
         actions = [s["action"] for s in prefix]
         kind = a["kind"]
         _require(kind != "persisted_text" or "reload" in actions, "持久化断言之前必须有刷新步骤。", "assertions")
-        _require(kind != "repeated_submission" or actions.count("click") >= 2, "重复提交断言之前至少需要两次点击。", "assertions")
+        # The owner-only Enter draft still requires the qualified operation
+        # rule and independent local registration in validate_case_oracle.
+        _require(kind != "repeated_submission" or actions.count("click")+actions.count("enter") >= 2, "重复提交断言之前至少需要两次确定的触发。", "assertions")
         _require(not kind.startswith("csv_") or "download" in actions, "CSV 断言之前必须有下载步骤。", "assertions")
         _require(not kind.startswith("api_") or "api" in actions, "接口断言之前必须有登记接口步骤。", "assertions")
 

@@ -956,3 +956,23 @@ async def execute_cases(revision: dict, cases: list[dict], run_id: str, director
             except Exception as exc:
                 result = blocked_case(run_id,revision,case,"未能采集完整证据（"+type(exc).__name__+"）。","UNVERIFIED")
             publish_traced(result,t)
+
+
+def open_qualified_owner_session(runtime: Any, plan: dict):
+    """Separate trusted local owner execution entry; never called by strict runs.
+
+    An arbitrary imported page or caller-supplied READY flag cannot enable
+    this path. The concrete runtime must already hold independently qualified
+    registration, approved plan and one-shot challenge state. Existing strict
+    browser/CSP and API replay paths remain completely unchanged.
+    """
+    from .execution_plan import OWNER
+    from .owner_target import OwnerTargetRuntime, OwnerRefused
+    if (type(runtime) is not OwnerTargetRuntime or not isinstance(plan,dict)
+            or plan.get("lane")!=OWNER or plan.get("readiness")!="OWNER_EXECUTOR_READY"
+            or plan.get("owner_executor_verified") is not True):
+        raise Issue("自有应用独立执行通道尚未核验；不能替代严格执行。","BLOCKED")
+    try:
+        return runtime.open_phase_dispatch(plan)
+    except OwnerRefused:
+        raise Issue("自有应用固定计划或隔离批准不可核验；未执行。","BLOCKED") from None

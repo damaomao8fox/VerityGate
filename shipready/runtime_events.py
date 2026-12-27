@@ -559,3 +559,15 @@ def get_observations(run_id: str, case_id: str | None = None, limit: int = 1000)
     """Observation/v1 read-only adapter; no new network or model work."""
     from .observation_view import get_observations as read
     return read(run_id,case_id,limit)
+
+
+def get_operation_observations_view(manifest, *, owner_runtime=None, client_registry=None,
+                                    readback_registry=None, phase_refs=None) -> dict:
+    """Internal V4 owner-operation evidence view after exact reference replay.
+
+    Registry objects and the frozen manifest are supplied by the local
+    controller; nothing in the normal trace route enables a target action.
+    """
+    from .observation_view import get_operation_observations_view as read
+    return read(manifest,owner_runtime=owner_runtime,client_registry=client_registry,
+                readback_registry=readback_registry,phase_refs=phase_refs)

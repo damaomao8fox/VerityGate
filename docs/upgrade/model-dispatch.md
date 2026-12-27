@@ -45,3 +45,9 @@ python -m scripts.agent_work_order decline --directory <既有私有工单目录
 Windows 私有目录与控制文件使用系统当前用户 SID 和 SYSTEM 的显式受保护 DACL，独占创建、完成 ACL 核验后才写能力。拒绝不明、非本地、重解析项、缺失/null DACL、继承权限、其他主体或无法核验的描述符，不以 chmod 位替代 ACL；POSIX 原 owner-only 检查保留。Linux 可验证描述符正反例，不等同验证 Windows API 或另一用户账户的访问。真实 Windows ACL 和 CLI/进程树须由独立 Windows QA 核验；无实测仍为 BLOCKED/未签收。
 
 回退：先停止新任务、禁用工单和 CLI，撤销原项目授权（会使未消费恢复能力失效），保存追加记录和业务库，停止写入后切回 5011917。新表 `v2_dispatch_receipts` 与临时 `v2_agent_recovery` 为增量附表，不迁移旧结论；历史版本不读取新增字段，不删除已有审计。未实测平台保持未签收。
+
+## V4：T4 精确引用契约与分开计数
+
+V3 实际 T4 工单 0/1 已终止，旧回复仍严格拒绝，未修补、重试或执行。V4 给 T4 单独绑定 `V4-REF-SCOPE-1` 输入契约；旧缓存/旧派发不能自动当作新契约的响应。T1/T2/T3/T5 的契约不改变。按实际保留的 `source_refs`、`evidence`、`related_cases` 同时确定生成 schema 与严格校验允许的标识集合；主失败用例拥有短别名不代表是合法复测项。预算裁剪后的集合为空时不得生成复测 ID，缺候选/证据时禁止相应建议。别名反向字典顺序不改变由实际保留行决定的枚举；无效、重复或缺失映射拒绝。T4 仅允许一项建议及三项限制说明，与已有生成语法的数量上限对齐。继续严格校验重复引用、双 null 或唯一原文片段、真实源码绑定、候选与失败证据关系；这些语义检查不能仅依赖 JSON schema。
+
+`t4_disposition` 只显示已校验的建议数、before/after 非 null 对数及 `PATCH_PROPOSED` / `NO_EXECUTABLE_PATCH` / `RESPONSE_REJECTED` / `NO_VALIDATED_RESULT` 分类；任何分类都不等于语义正确。独立 QA 另行保存实际 worker 原始输出及对应 SHA、实际执行见证、原始提议数、接受数、隔离复测数与有效数。由可信操作者逐一核对 canonical 三字段派发摘要；无可验证调用保持 HOLD，不从回填、预览、缓存、领取、结构校验或操作者声明倒推出实际模型调用/模型身份/推理时间。未经授权不得将真实项目或证据发送至外界。Windows 真实跨账号 ACL 验收仍独列 HOLD，Linux 描述符负控与 Windows 当前账户自测均不能替代跨账号验证。

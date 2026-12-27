@@ -221,3 +221,146 @@ def test_real_browser_measured_boundary_vs_missing_trigger(api,tmp_path):
     missing_trigger=next(e for e in ledger["entries"] if e["case_id"]==approved[1]["case_id"])
     assert measured["assertion_status"]=="FAIL" and measured["evidence_status"]=="COMPLETE",measured
     assert missing_trigger["assertion_status"]=="UNKNOWN" and missing_trigger["execution_status"]=="BLOCKED",missing_trigger
+
+
+def _v4_formula_fixture():
+    """Independent deterministic comparator vectors, not runtime attestation."""
+    from shipready.oracle_manifest import OPERATION_PHASES
+    scope={"project_id":"project_public_v4","revision":"rev_public_v4","run_id":"run_public_v4",
+        "case_id":"case_public_v4","case_version":2,"rule_digest":"1"*64,"plan_digest":"2"*64,"target_build":"3"*64}
+    same,new=digest("synthetic-K"),digest("synthetic-K2")
+    a,b=digest("logical-A"),digest("logical-B")
+    role={phase:"role_"+("a"*32 if phase!="new_operation" else "b"*32) for phase in ("same_first","same_second","detail","new_operation")}
+    reads={"baseline":"before","after_duplicate":"repeat","after_new":"new_key"}
+    rows=[]
+    for index,phase in enumerate(OPERATION_PHASES):
+        source="independent_service_read" if phase in reads else "client_observed"
+        row={**scope,"schema":"shipready.operation-observation/v1","phase":phase,"source_kind":source,
+             "independently_verified":True,"completeness":"COMPLETE","observation_id":f"obs_v4_{index}",
+             "evidence_id":f"ev_v4_{index}","evidence_digest":digest("test-"+phase),
+             "clock_id":"read-clock" if phase in reads else "client-clock","seq":index+1,
+             "causal_after":f"obs_v4_{index-1}" if index else None}
+        if phase in reads:
+            sid=f"snap_v4_{index}"
+            row.update(stage=reads[phase],snapshot_id=sid,group_snapshot_ids={same:sid,new:sid},
+                records={same:[] if phase=="baseline" else [a],new:[b] if phase=="after_new" else []},
+                window_complete=True,window_elapsed_ms=25,allowed_delay_ms=25)
+        else:
+            row.update(page_id=f"pg_{index}",operation_id=f"op_{index}",request_id=f"rq_{index}",
+                operation_key_digest=new if phase=="new_operation" else same,role_ref=role[phase],trigger_observed=True,
+                gesture_kind="NAVIGATE" if phase=="detail" else "NATIVE_ENTER" if phase=="same_second" else "NATIVE_CLICK")
+            if phase=="detail":row["logical_id_digest"]=a
+        rows.append(row)
+    return same,new,a,b,scope,rows,role
+
+
+def test_v4_predeclared_comparator_same_total_wrong_ownership_and_complete_control():
+    from shipready.operation_oracle import _compare_bound
+    from copy import deepcopy
+    same,new,a,b,scope,rows,role=_v4_formula_fixture()
+    def judge(values):
+        return _compare_bound(same,new,25,scope,values,strict=True,role_ref=role)
+    assert judge(rows)["status"]=="PASS"
+    # Same global count (2), different ownership. The current independent
+    # keyed snapshots show an actual distinct-key rule violation.
+    wrong=deepcopy(rows)
+    wrong[-1]["records"]={same:[a,b],new:[]}
+    assert sum(map(len,wrong[-1]["records"].values()))==2
+    assert judge(wrong)["reason_code"]=="APPROVED_DISTINCT_KEY_INVARIANT_VIOLATED"
+    duplicate=deepcopy(rows);duplicate[3]["records"][same].append(b)
+    assert judge(duplicate)["reason_code"]=="APPROVED_DUPLICATE_WRITE_INVARIANT_VIOLATED"
+    mismatch=deepcopy(rows);mismatch[4]["logical_id_digest"]=b
+    assert judge(mismatch)["reason_code"]=="DETAIL_AND_INDEPENDENT_READBACK_DISAGREE"
+    occupied=deepcopy(rows);occupied[0]["records"][same]=[a]
+    assert judge(occupied)["status"]=="BLOCKED"
+
+
+@pytest.mark.parametrize("defect",[
+    "missing","cross_revision","cross_build","cross_plan","wrong_case_version",
+    "mixed_snapshot","stale_snapshot","incomplete_window","changed_window","partial_read",
+    "self_reported","wrong_predecessor","reused_artifact","reused_request","api_substitute","wrong_role"
+])
+def test_v4_incomplete_or_mismatched_wrong_key_proof_never_fails_business(defect):
+    """Pure negative controls: even a wrong expected state is not a business
+    defect until every independently required event/artifact is present."""
+    from shipready.operation_oracle import _compare_bound
+    same,new,a,b,scope,rows,roles=_v4_formula_fixture()
+    rows[-1]["records"]={same:[a,b],new:[]}
+    if defect=="missing": rows.pop(3)
+    elif defect=="cross_revision":rows[3]["revision"]="rev_other"
+    elif defect=="cross_build":rows[3]["target_build"]="f"*64
+    elif defect=="cross_plan":rows[3]["plan_digest"]="f"*64
+    elif defect=="wrong_case_version":rows[3]["case_version"]=1
+    elif defect=="mixed_snapshot":rows[3]["group_snapshot_ids"][same]="snap_wrong"
+    elif defect=="stale_snapshot":
+        rows[3]["snapshot_id"]=rows[0]["snapshot_id"];rows[3]["group_snapshot_ids"]=dict(rows[0]["group_snapshot_ids"])
+    elif defect=="incomplete_window":rows[-1]["window_elapsed_ms"]=24
+    elif defect=="changed_window":rows[-1]["allowed_delay_ms"]=0
+    elif defect=="partial_read":rows[-1]["completeness"]="PARTIAL"
+    elif defect=="self_reported":rows[3]["source_kind"]="service_reported"
+    elif defect=="wrong_predecessor":rows[4]["causal_after"]="unknown_obs"
+    elif defect=="reused_artifact":rows[-1]["evidence_id"]=rows[0]["evidence_id"]
+    elif defect=="reused_request":rows[2]["request_id"]=rows[1]["request_id"]
+    elif defect=="api_substitute":rows[1]["gesture_kind"]="API_REPLAY"
+    elif defect=="wrong_role":rows[5]["role_ref"]="role_"+'c'*32
+    result=_compare_bound(same,new,25,scope,rows,strict=True,role_ref=roles)
+    assert result["status"]=="UNKNOWN",result
+
+
+def _negative_v4_manifest(plan):
+    """A hash-consistent claim used only to demonstrate lack of authority.
+    No LIVE owner registration is fabricated or accepted in tests."""
+    from shipready.oracle_manifest import OPERATION_PHASES, OPERATION_ASSERTION_ID
+    same,new=plan["owner_actions"][0]["operation_key_digest"],plan["owner_actions"][-1]["operation_key_digest"]
+    counts={"initial_count":0,"after_duplicate_count":1,"after_new_key_count":1}
+    m={k:plan[k] for k in ("project_id","revision","case_id","case_version","rule_digest","policy_digest",
+                           "plan_digest","target_digest","target_build","role_ref","run_id")}
+    m.update(schema="OracleManifest/v1",validity="PINNED_OPERATION_RULE",explicit_contract=True,selected=True,lane="OWNER_TARGET",
+        comparator_id=OPERATION_COMPARATOR,comparator_version=1,requirement_id="req_"+"a"*32,requirement_version=1,
+        requirement_digest="e"*64,source_digest="c"*64,source_kind="business_invariant",source_ref="req_"+"a"*32+"@1",
+        approval_receipt_id="orreview_test",approval_receipt_digest="f"*64,expected_digest=digest({**counts,"key_digests":[same,new]}),
+        input_digest="8"*64,operation_key_digests=[same,new],operation_expected_counts=counts,allowed_delay_ms=25,
+        owner_registration_id=plan["registration_id"],owner_mode=plan["mode"],owner_approval_digest=plan["approval_digest"],
+        owner_qualification_digest=plan["qualification_digest"],action_manifest_digest=plan["action_manifest_digest"],
+        plan_expires_at=plan["expires_at"],client_phases=[{k:a[k] for k in ("phase","step_id","gesture_kind","role_ref","operation_key_digest")}
+        for a in plan["owner_actions"]],required_evidence=[{"assertion_id":OPERATION_ASSERTION_ID,"kind":"operation_key_uniqueness",
+                                                          "phases":list(OPERATION_PHASES)}])
+    return {**m,"manifest_digest":digest(m)}
+
+
+def test_v4_forged_hash_consistent_claim_cannot_activate_or_rewrite_history():
+    from shipready.execution_plan import _digest
+    from shipready.oracle_manifest import verify_operation_manifest
+    from shipready.operation_oracle import evaluate_verified_operation,run_verified_operation
+    from shipready.verdict_ledger import project_owner_operation_ledger
+    from copy import deepcopy
+    s,n,_,_,scope,_,roles=_v4_formula_fixture()
+    plan={**scope,"run_id":scope["run_id"],"role_ref":roles["same_first"],"mode":"LIVE","target_digest":"5"*64,
+          "policy_digest":"6"*64,"registration_id":"ownerreg_forged","approval_digest":"7"*64,
+          "qualification_digest":"8"*64,"action_manifest_digest":"9"*64,"expires_at":"2050-01-01T00:00:00Z",
+          "owner_actions":[{"phase":phase,"step_id":f"s{i}","gesture_kind":"NAVIGATE" if phase=="detail" else "NATIVE_CLICK",
+                             "role_ref":roles[phase],"operation_key_digest":n if phase=="new_operation" else s}
+                            for i,phase in enumerate(roles)]}
+    plan["action_manifest_digest"]=_digest(plan["owner_actions"]);plan.pop("plan_digest")
+    plan["plan_digest"]=_digest(plan)
+    manifest=_negative_v4_manifest(plan)
+    assert verify_operation_manifest(manifest)
+    class Fake:
+        def __getattr__(self,_):
+            pytest.fail("untrusted pseudo adapter was invoked")
+    refs={phase:{"evidence_id":f"ev_claim_{i}","evidence_digest":digest(f"claim{i}")} for i,phase in enumerate(
+        ("baseline","same_first","same_second","after_duplicate","detail","new_operation","after_new"))}
+    fake=Fake()
+    assert evaluate_verified_operation(manifest,owner_runtime=fake,readback_registry=fake,phase_refs=refs)["status"]=="BLOCKED"
+    assert run_verified_operation(manifest,owner_runtime=fake,readback_registry=fake,reader_ref="reader_claim",
+        deadline_ns=1_000_000_000_000,execution_plan=plan)["status"]=="BLOCKED"
+    record={"project_id":manifest["project_id"],"revision":manifest["revision"],"run_id":manifest["run_id"],
+        "status":"PASS","owner_operation_manifest":manifest,"owner_operation_phase_refs":refs,
+        "owner_operation_recorded":{"status":"PASS","reason_code":"synthetic historical claim"},
+        "planned_cases":[{"case_id":manifest["case_id"],"case_version":manifest["case_version"],
+            "rule_digest":manifest["rule_digest"],"execution_plan_digest":manifest["plan_digest"]}],
+        "execution_plans":[plan]}
+    frozen=deepcopy(record)
+    audit=project_owner_operation_ledger(record,owner_runtime=fake,readback_registry=fake)
+    assert audit["status"]=="BLOCKED" and audit["recorded_status"]=="PASS" and record==frozen
+    assert audit["entry"]["evidence_status"]!="COMPLETE"

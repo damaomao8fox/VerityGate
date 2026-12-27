@@ -803,6 +803,9 @@ def _prepare(req: AnalysisRequest):
     policy: dict = {"mode": "model"}
     if req.task in ("T3", "T4", "T5"):
         identity["advisory_safety_revision"] = _ADVISORY_SAFETY_REVISION
+    if req.task == "T4":
+        # Old cached and queued T4 contracts must not be reused by V4.
+        identity["t4_contract_revision"] = la.T4_CONTRACT_REVISION
     if req.task == "T3":
         policy["facts"] = _program_facts(data)
     if req.task in ("T3", "T4") and data.get("source_binding") != "verified":

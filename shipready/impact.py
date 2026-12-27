@@ -208,7 +208,8 @@ def rank_candidates(index: SourceIndex, run: dict, cases: list[dict], changes: l
                     verified_evidence_ids: set[str], *,
                     verified_observations: set[tuple[str, str]] | None = None,
                     service_prefix: str = "/", graph: DependencyGraph | None = None,
-                    repeat_anchors: list[dict] | None = None) -> list[dict]:
+                    repeat_anchors: list[dict] | None = None,
+                    observation_anchors: list[dict] | None = None) -> list[dict]:
     """Static and trace-linked candidates for verified failed observations only.
 
     Loaded files provide context, not call coverage. No source line is declared
@@ -217,7 +218,7 @@ def rank_candidates(index: SourceIndex, run: dict, cases: list[dict], changes: l
     case_map = {_case_id(case): case for case in cases}
     change_ids = {s.ref_id for s in changes}
     graph = graph or build_dependency_graph(index)
-    outgoing, _incoming = _graph(graph)
+    outgoing, incoming = _graph(graph)
     mounted_refs = {route.ref_id for route in graph.routes if route.mounting_known}
     can_follow_http = run.get("mode") in {"service", "combined"}
     ranked: dict[str, dict] = {}
@@ -237,6 +238,7 @@ def rank_candidates(index: SourceIndex, run: dict, cases: list[dict], changes: l
             current["edge_ids"]=[e["edge_id"] for e in edge_path]
             current["best_anchor"]=anchor
             current["ambiguous"]=ambiguous
+            current["best_reason"]=reason
         current["score"] = max(current["score"], points)
         if reason not in current["reasons"] and len(current["reasons"]) < 3:
             current["reasons"].append(reason)
@@ -255,7 +257,32 @@ def rank_candidates(index: SourceIndex, run: dict, cases: list[dict], changes: l
         if not evidence:
             continue
         case = case_map.get(cid, {})
-        targets = observation_targets(obs, case, service_prefix)
+        targets=observation_targets(obs,case,service_prefix)
+        definition=next((a for a in _records(case.get("assertions")) if a.get("assertion_id")==obs.get("assertion_id")),{})
+        path_tokens=definition.get("field",[]) if definition.get("kind")=="api_field" else []
+        field=next((t for t in reversed(path_tokens) if isinstance(t,str)),None) if isinstance(path_tokens,list) else None
+        if field is not None and not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$-]{0,79}",field):
+            field=None
+        numeric=obs.get("kind") in {"money_cents","row_count","repeated_submission"} or (
+            obs.get("kind")=="api_field" and type(obs.get("expected")) in {int,float} and type(obs.get("actual")) in {int,float})
+        guard=obs.get("kind") in {"api_status","visible"} or (obs.get("kind")=="api_field" and type(obs.get("expected")) is bool)
+        def semantic(ref,path):
+            h=graph.syntax_hints.get(ref.ref_id,{})
+            score=0;hints=[]
+            if path and all(e.get("result_dependency_candidate") is True for e in path):
+                score+=min(16,len(path)*5);hints.append("存在静态返回表达式调用候选")
+            if field and field in h.get("fields",[]):
+                score+=8;hints.append("静态返回对象含批准断言字段名")
+            if field and any(field in edge.get("result_field_candidates",[]) for edge in path):
+                score+=14 if all(e.get("result_dependency_candidate") is True for e in path) else 7
+                hints.append("批准字段名对应返回表达式调用候选")
+            if numeric and h.get("calculation") and not h.get("pass_through"):
+                score+=10;hints.append("有计算语法")
+            if guard and h.get("guard"):
+                score+=12;hints.append("有条件或状态分支语法")
+            if path and h.get("pass_through"):
+                score-=3
+            return score, hints
         traces = _records(obs.get("trace_refs"))
         loaded = {t.get("path") for t in traces if t.get("kind") == "loaded_asset" and isinstance(t.get("path"), str)}
         # Legacy trace_refs contain loaded assets/context, not independently
@@ -301,6 +328,11 @@ def rank_candidates(index: SourceIndex, run: dict, cases: list[dict], changes: l
                 reason = "失败目标存在含 HTTP 契约候选的静态依赖路径；未验证应用实际调用。"
             else:
                 reason = "失败断言所绑定的功能存在到此符号的静态调用路径。"
+            # Only exact route or DOM-rooted paths receive syntax hints;
+            # matching an identifier name elsewhere isn't a data-flow edge.
+            bonus,hints=semantic(ref,path)
+            score+=bonus
+            if hints:reason+=" "+ "；".join(hints)+"（非运行证明）。"
             if ident in change_ids:
                 reason += " 此符号相较父版本已发生变更。"
             add(ref, score, reason, evidence, cid, "static",edge_path=path,
@@ -347,6 +379,95 @@ def rank_candidates(index: SourceIndex, run: dict, cases: list[dict], changes: l
                 add(ref,score,reason,evidence,cid,"static",edge_path=path,anchor=anchor,ambiguous=uncertainty)
                 linked.extend((e["to_ref_id"],depth+1,[*path,e]) for e in outgoing.get(ident,[])
                     if e["relation"]!="http_contract_candidate" or can_follow_http)
+        # V4 observation anchors from the re-hashed trace. Their categories
+        # keep actual request/gesture observations separate from static
+        # handler, receiver and result-expression relationships.
+        scoped=[a for a in (observation_anchors or []) if
+                (a.get("run_id"),a.get("project_id"),a.get("revision"),a.get("case_id"),a.get("case_version"),a.get("assertion_id"))==
+                (run.get("run_id"),index.project_id,index.revision,cid,case.get("case_version"),obs.get("assertion_id")) and
+                a.get("candidate_only") is True and a.get("actual_write_confirmed") is False and
+                a.get("basis")=="client_observed_scope_static_candidate" and set(evidence)<=set(a.get("evidence_ids",[]))]
+        policies={
+            "observed_assertion_request":(124,"实际核验的断言接口方法和路径与静态处理函数匹配"),
+            "observed_preceding_mutation":(125,"同一用例在实测失败前有已完成的变更类请求，对应静态路由候选"),
+            "observed_browser_request_literal":(123,"失败前实际浏览器响应匹配静态请求字面量"),
+            "observed_browser_route":(112,"失败前浏览器响应匹配静态后端声明"),
+            "observed_response_reordering":(138,"同一用例可核验的响应顺序与客户端请求字面量匹配"),
+            "observed_action_binding":(131,"已完成的同一用例操作对应静态事件处理函数")
+        }
+        # When the stronger, completed repetition anchor already exists for
+        # this failure, keep the V3 mutation-chain ranking. A later read-out
+        # cannot displace the previously observed mutation chain solely
+        # because its return expression names the assertion field.
+        for anchor in ([] if applicable else scoped[:20]):
+            kind=anchor.get("kind")
+            if kind not in policies:continue
+            base,reason_base=policies[kind]
+            mutation=kind=="observed_preceding_mutation"
+            roots=[ref_id for ref_id in anchor.get("source_ref_ids",[]) if ref_id in index.symbols and index.symbols[ref_id].parse_quality=="static"]
+            if len(roots)>12:continue
+            queue2=deque((ref_id,0,[]) for ref_id in roots)
+            done2=set()
+            while queue2 and len(done2)<MAX_VISITED:
+                ident,depth,path=queue2.popleft()
+                if ident in done2 or depth>MAX_DEPTH:continue
+                done2.add(ident)
+                ref=index.symbols[ident]
+                uncertainty=anchor.get("ambiguous") is True or any(e.get("ambiguous") is True for e in path)
+                score=base-min(depth,10)*4
+                bonus,hints=semantic(ref,path)
+                # A preceding mutation may affect a later read through state,
+                # but a return-field match on that write response is not the
+                # later read's data lineage. Mutation hints are local syntax.
+                if mutation:
+                    lexical=graph.syntax_hints.get(ident,{})
+                    score+=min(26,round(write_hint(ref)*1.5))+(5 if lexical.get("mutation") else 0)
+                    score+=min(10,bonus)
+                    # A leaf with local work (including a possibly missing
+                    # mutation) is worth inspecting before a pure relay.
+                    # This is syntax/shape, not an assertion that it writes.
+                    if depth and not lexical.get("pass_through") and not any(
+                            e.get("result_dependency_candidate") is True for e in outgoing.get(ident,[])):
+                        score+=12
+                    if lexical.get("pass_through"):
+                        score-=5
+                elif kind=="observed_response_reordering":
+                    score+=min(10,bonus)
+                    if graph.syntax_hints.get(ident,{}).get("mutation"):score+=5
+                else:
+                    score+=bonus
+                if kind=="observed_action_binding" and not anchor.get("same_step"):
+                    score-=7
+                if uncertainty:score-=16
+                if ident in change_ids:score+=65
+                why=reason_base+"。"
+                if depth:why+="沿明确或保留歧义的静态调用接收者、导入和返回关系排查；不证明执行链。"
+                if mutation and write_hint(ref):why+="存在通用修改状态语法，不能证明实际记账或写入。"
+                elif hints:why+="；".join(hints)+"（非运行证明）。"
+                if ident in change_ids:why+="符号相较父版本发生变化。"
+                add(ref,score,why,evidence,cid,"static",edge_path=path,anchor=anchor,ambiguous=uncertainty)
+                queue2.extend((edge["to_ref_id"],depth+1,[*path,edge]) for edge in outgoing.get(ident,[])
+                    if (edge["relation"]!="http_contract_candidate" or (can_follow_http and
+                        kind!="observed_response_reordering")))
+            # Request helpers often return to a caller that applies a view
+            # update. Reverse candidates are considered only when the caller
+            # matches the approved DOM target or a separately observed action.
+            if kind in {"observed_response_reordering","observed_browser_request_literal"}:
+                actions={r for a in scoped if a.get("kind")=="observed_action_binding" for r in a.get("source_ref_ids",[])}
+                reverse=deque((r,0,[]) for r in roots);seen_reverse=set()
+                while reverse and len(seen_reverse)<80:
+                    ident,depth,path=reverse.popleft()
+                    if ident in seen_reverse or depth>3:continue
+                    seen_reverse.add(ident)
+                    if depth:
+                        ref=index.symbols[ident]
+                        if ref.language in {"javascript","typescript"} and (ref.ref_id in actions or targets & ref.targets):
+                            score=base-5*depth+ (65 if ident in change_ids else 0)
+                            add(ref,score,"实际请求静态字面量的调用者同时匹配批准操作或目标；仍不证明响应如何写入页面。",
+                                evidence,cid,"static",edge_path=path,anchor=anchor,
+                                ambiguous=anchor.get("ambiguous") is True or any(e.get("ambiguous") is True for e in path))
+                    reverse.extend((edge["from_ref_id"],depth+1,[edge,*path]) for edge in incoming.get(ident,[])
+                                   if edge["relation"]!="http_contract_candidate")
         # Only promote heuristics if a matching symbol/field or loaded changed file exists.
         terms = _tokens(" ".join([str(case.get("title", "")), *sorted(targets)]))
         for ref in index.symbols.values():
@@ -357,24 +478,44 @@ def rank_candidates(index: SourceIndex, run: dict, cases: list[dict], changes: l
                 score = min(58, 23 + 9 * len(overlap) + (20 if ref.ref_id in change_ids else 0) + (8 if ref.path in loaded else 0))
                 add(ref, score, "名称相似或已加载文件发生变更，仅提示排查候选；未确认调用覆盖。",
                     evidence, cid, "heuristic")
-    selected = sorted(ranked, key=lambda k: (-ranked[k]["score"], index.symbols[k].path,
-                                             index.symbols[k].start_line, k))[:MAX_CANDIDATES]
+    ordered=sorted(ranked,key=lambda k:(-ranked[k]["score"],index.symbols[k].path,index.symbols[k].start_line,k))
+    selected=ordered[:MAX_CANDIDATES]
+    # A unique completed prior mutation and its later independent reader are
+    # two different observed roles. Preserve at least one mutation-chain
+    # hypothesis in Top3 instead of letting many read-wrapper symbols crowd
+    # it out. Never apply this to the V3 repeated-anchor family or ambiguous
+    # routes; no choice based on sample names or a diagnosed answer.
+    if len({str(obs.get("case_id")) for obs in failures if
+            verified_observations is None or (str(obs.get("case_id")),obs.get("assertion_id")) in verified_observations})==1:
+        mutation_rows=[key for key in ordered if (ranked[key].get("best_anchor") or {}).get("kind")=="observed_preceding_mutation"
+                       and not ranked[key].get("ambiguous")]
+        if mutation_rows and not any(key in selected[:3] for key in mutation_rows):
+            key=mutation_rows[0]
+            selected=[k for k in selected if k!=key]
+            selected.insert(min(2,len(selected)),key)
+            selected=selected[:MAX_CANDIDATES]
     rows=[]
     for key in selected:
         info=ranked[key]
         ref=index.symbols[key]
-        row=source_ref(index,ref,reason=" ".join(info["reasons"]),evidence_ids=sorted(info["evidence"]),
+        ordered_reasons=list(dict.fromkeys([info.get("best_reason",""),*info["reasons"]]))
+        row=source_ref(index,ref,reason=" ".join(r for r in ordered_reasons[:3] if r),evidence_ids=sorted(info["evidence"]),
                        case_ids=sorted(info["cases"]),basis=info["basis"])
         anchor=info.get("best_anchor")
         row["edge_ids"]=info.get("edge_ids",[])
         row["confidence"]=("ambiguous_static_candidate" if info.get("ambiguous") else
-                           "verified_repetition_static_chain" if anchor else
+                           "verified_repetition_static_chain" if anchor and anchor.get("basis")=="client_observed_repetition_static_candidate" else
+                           "observed_scope_static_chain" if anchor else
                            "static_candidate" if row["basis"]=="static" else "heuristic_candidate")
         row["unknown_reason"]=("源码与实际服务部署未核实；不能认定实际写入/函数执行。" if index.source_binding!="verified" else
                                "静态关联不能证明实际写入、执行覆盖或失败因果。")
         if anchor:
-            row["repeat_anchor_id"]=anchor["anchor_id"]
-            row["repeat_anchor_kind"]=anchor["kind"]
+            if anchor.get("basis")=="client_observed_repetition_static_candidate":
+                row["repeat_anchor_id"]=anchor["anchor_id"]
+                row["repeat_anchor_kind"]=anchor["kind"]
+            else:
+                row["observation_anchor_id"]=anchor["anchor_id"]
+                row["observation_anchor_kind"]=anchor["kind"]
             row["anchor_evidence_ids"]=anchor["evidence_ids"]
             row["anchor_event_ids"]=anchor["event_ids"]
             row["anchor_binding_ids"]=anchor["binding_ids"]
@@ -426,18 +567,19 @@ def build_impact(index: SourceIndex, run: dict, cases: list[dict], seeds: list[S
             ambiguous_targets.add(target)
     action_groups=defaultdict(list)
     for action in index.action_bindings:
-        if action.get("event")=="click" and action.get("handler_ref_id") in index.symbols:
-            action_groups[action["target"]].append(action)
+        if action.get("event") in {"click","change","input"} and action.get("handler_ref_id") in index.symbols:
+            action_groups[action["target"],action["event"]].append(action)
     action_targets_by_ref=defaultdict(set)
     for case in approved:
         for step in _records(case.get("steps")):
             target=step.get("target")
-            if step.get("action")!="click" or not isinstance(target,dict) or set(target)!={"test_id"}:
+            kinds={"click":{"click"},"select":{"change","input"},"fill":{"input"}}.get(step.get("action"))
+            if not kinds or not isinstance(target,dict) or set(target)!={"test_id"}:
                 continue
-            hits=action_groups.get(target["test_id"],[])
+            hits=[a for kind in kinds for a in action_groups.get((target["test_id"],kind),[])]
             if not hits:
                 continue
-            feature_target="action:click:"+target["test_id"]
+            feature_target="action:"+step["action"]+":"+target["test_id"]
             if len(hits)!=1:
                 ambiguous_targets.add(feature_target)
                 unknowns.append("操作目标存在多个静态事件注册，未认定唯一相关用例。")

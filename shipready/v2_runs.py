@@ -181,6 +181,9 @@ def _case_verdict(observations: list[dict]) -> str:
 def get_run(run_id: str, *, include_ledger: bool = True) -> dict:
     """Revalidate evidence without rewriting history; expose the additive audit only on detail views."""
     record = _get_raw(run_id)
+    if "owner_operation_manifest" in record:
+        from .v2_owner_runs import project_owner_view
+        return project_owner_view(record,include_ledger)
     availability = {}
     for e in record["evidence"]:
         try:
@@ -391,6 +394,8 @@ async def create_run(project_id: str, revision: str, case_ids: list[str], case_v
             error(409, "CASE_PROJECT_MISMATCH", "用例不属于指定项目。")
         if c["review_state"] != "approved":
             error(409, "CASE_NOT_APPROVED", "仅已人工批准的用例版本可执行。")
+        if any(step.get("action") == "enter" for step in c.get("steps", [])):
+            error(409, "OWNER_ONLY_TRIGGER", "回车是独立业主通道限定触发；普通隔离执行器不得执行。")
         validate_requirement_refs(project_id,c.get("requirement_refs",[]))
         if is_generated_case(c):
             from .v2_scenarios import validate_scenario_run
@@ -440,6 +445,9 @@ async def create_run(project_id: str, revision: str, case_ids: list[str], case_v
 
 @router.post("/runs", status_code=202)
 async def run_create(request: Request, payload: dict = Body(...)) -> dict:
+    if payload.get("execution_lane")=="OWNER_TARGET":
+        from .v2_owner_runs import create_owner_operation_run
+        return await create_owner_operation_run(payload,getattr(request.app.state,"capacity",None))
     if set(payload) - {"project_id", "revision", "case_ids", "case_versions", "confirm_scenario_isolated_target"}:
         error(422, "INVALID_RUN", "运行请求包含未知字段。")
     return await create_run(payload.get("project_id"), payload.get("revision"), payload.get("case_ids"),

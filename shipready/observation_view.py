@@ -205,3 +205,73 @@ def get_observations(run_id: str, case_id: str | None = None, limit: int = MAX_O
             "missing_case_ids":sorted(missing_cases),"limitations":sorted(set(limitations)),
             "clock_semantics":"executor_receipt_sequence_only","business_verdict_derived":False,
             "independent_readback_collected":False,"metadata_only":True}
+
+
+def get_operation_observations_view(manifest, *, owner_runtime=None, client_registry=None,
+                                    readback_registry=None, phase_refs=None) -> dict:
+    """Trusted-controller-only read projection of the V4 seven-phase proof.
+
+    Callers resolve the frozen manifest, recorded phase references, and
+    runtime/registry objects from trusted startup/storage, not public
+    parameters. The role03 adapter re-verifies each prefix row's actual
+    evidence. Here we expose only metadata/links, no grouped record IDs,
+    key digests, user values, expected assertions, or business verdict.
+    Legacy get_observations above remains a trace-only read adapter.
+    """
+    from .operation_oracle import resolve_verified_operation_observations
+    from .observation_contract import OPERATION_SCOPE_FIELDS, validate_operation_scope, digest_valid
+
+    phases=("baseline","same_first","same_second","after_duplicate","detail","new_operation","after_new")
+    try:
+        result=resolve_verified_operation_observations(manifest,owner_runtime=owner_runtime,client_registry=client_registry,
+                     readback_registry=readback_registry,phase_refs=phase_refs)
+    except (HTTPException,KeyError,ValueError,TypeError,OSError,RecursionError):
+        result={"status":"UNKNOWN","rows":[],"reason_code":"OPERATION_EVIDENCE_READBACK_UNAVAILABLE"}
+    result=result if isinstance(result,dict) else {}
+    status=result.get("status")
+    if status not in ("VERIFIED","UNKNOWN","BLOCKED"):status="UNKNOWN"
+    rows=[]
+    scope={k:manifest.get(k) for k in OPERATION_SCOPE_FIELDS} if isinstance(manifest,dict) and validate_operation_scope(manifest) else {}
+    previous=None
+    verified_rows=result.get("rows",[])
+    if not isinstance(verified_rows,list):verified_rows=[];status="UNKNOWN"
+    for raw in verified_rows[:len(phases)]:
+        phase=phases[len(rows)]
+        if (not scope or not isinstance(raw,dict) or raw.get("phase")!=phase
+                or any(raw.get(k)!=v for k,v in scope.items()) or raw.get("causal_after")!=previous
+                or raw.get("source_kind") not in ("client_observed","independent_service_read")
+                or raw.get("independently_verified") is not True or raw.get("completeness")!="COMPLETE"
+                or not all(identifier(raw.get(k)) for k in ("observation_id","clock_id","evidence_id"))
+                or not digest_valid(raw.get("evidence_digest")) or type(raw.get("seq")) is not int or raw["seq"]<1):
+            status="UNKNOWN";break
+        item={**scope,**{k:raw[k] for k in ("phase","observation_id","clock_id","seq","causal_after","source_kind",
+                                          "completeness","evidence_id","evidence_digest")}}
+        item["independently_verified"]=True
+        for key in ("stage","snapshot_id","page_id","operation_id","request_id","step_id","role_ref","gesture_kind"):
+            value=raw.get(key)
+            # These references are typed opaque IDs or fixed labels, never
+            # raw owner-account names, query/body, credentials or target URL.
+            if identifier(value) and not SECRET.search(value) and not SENSITIVE_VALUE.search(value):
+                item[key]=value
+            elif key in ("page_id","operation_id","request_id"):item[key]=None
+        if item["source_kind"]=="independent_service_read":
+            item["null_reasons"]={k:"NOT_APPLICABLE" for k in ("page_id","operation_id","request_id") if item[k] is None}
+            for key in ("allowed_delay_ms","window_elapsed_ms"):
+                val=raw.get(key)
+                if type(val) is int and 0<=val<=86_400_000:item[key]=val
+            item["window_complete"]=raw.get("window_complete") is True
+        rows.append(item);previous=item["observation_id"]
+    if status=="VERIFIED" and len(rows)!=len(phases):status="UNKNOWN"
+    count_readbacks=sum(r["source_kind"]=="independent_service_read" for r in rows)
+    links=[{"kind":"verified_controller_predecessor","from_observation_id":a["observation_id"],
+            "to_observation_id":b["observation_id"],"evidence_ids":[a["evidence_id"],b["evidence_id"]],
+            "basis":"explicit_verified_phase_dependency","causality_confirmed":False}
+           for a,b in zip(rows,rows[1:])]
+    reason=result.get("reason_code")
+    if not identifier(reason) or SECRET.search(reason) or SENSITIVE_VALUE.search(reason):
+        reason="OPERATION_EVIDENCE_READBACK_UNAVAILABLE"
+    return {"schema":"shipready.operation-evidence-view/v1",**scope,"status":status,
+            "reason_code":reason,"observations":rows,"relations":links,"verified_phase_count":len(rows),
+            "required_phase_count":len(phases),"missing_phases":list(phases[len(rows):]),
+            "independent_readback_collected":count_readbacks>0,"independent_readback_complete":status=="VERIFIED" and count_readbacks==3,
+            "business_verdict_derived":False,"causality_confirmed":False,"metadata_only":True}

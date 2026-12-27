@@ -297,9 +297,14 @@ class Suggestion(Strict):
     retest_case_ids: IdList
 
 
+T4_CONTRACT_REVISION = "V4-REF-SCOPE-1"
+
+
 class Suggestions(Strict):
-    suggestions: list[Suggestion] = Field(max_length=4)
-    limitations: StrList
+    # The actual T4 prompt and advertised grammar permit one suggestion.
+    # Historical stored results are not rewritten. New submissions enforce it.
+    suggestions: list[Suggestion] = Field(max_length=1)
+    limitations: Annotated[list[Short], Field(max_length=3)]
 
 
 class ImpactEntry(Strict):
@@ -332,21 +337,45 @@ def _schema(task: str, data: dict):
     return _TRACE_SCHEMAS[task] if task in _TRACE_SCHEMAS and data.get("trace_summary") else SCHEMAS[task]
 
 
+def _t4_reference_scope(data: dict) -> dict[str, tuple[str, ...]]:
+    """Actual visible T4 identifiers, in the retained wire row order.
+
+    The failed case alias is not necessarily an authorized retest. Derive
+    both grammar and validator scopes from the SAME rows after budgeting,
+    not from all previously allocated aliases or the selected case alone.
+    """
+    def ordered(name, key):
+        ids = []
+        for row in data.get(name, []):
+            if not isinstance(row, dict) or not isinstance(row.get(key), str) or not row[key]:
+                raise GatewayError("T4 所提供的引用格式无效。")
+            ids.append(row[key])
+        if len(ids) != len(set(ids)):
+            raise GatewayError("T4 所提供的引用重复，不接受存在歧义的输入。")
+        return tuple(ids)
+    return {"source_ref_id": ordered("source_refs", "ref_id"),
+            "evidence_ids": ordered("evidence", "id"),
+            "retest_case_ids": ordered("related_cases", "case_id")}
+
+
 def response_schema(task: str, reverse: dict[str, dict[str, str]], data: dict) -> dict:
     """Grammar constrains keys, types and known alias values; server validation
     still independently checks every reference and exact snippet match."""
     schema = _schema(task, data).model_json_schema()
+    t4_scope = _t4_reference_scope(data) if task == "T4" else {}
+    for name, allowed in t4_scope.items():
+        known = reverse.get(_OUTPUT_DOMAINS[name], {})
+        if (not set(allowed) <= set(known) or
+                len({known[alias] for alias in allowed}) != len(allowed)):
+            raise GatewayError("T4 可用引用与别名映射不一致，禁止派发。")
     def visit(node):
         if isinstance(node, dict):
             props = node.get("properties", {})
             for name, field in props.items():
                 domain = _OUTPUT_DOMAINS.get(name)
                 allowed = list(reverse.get(domain, {})) if domain else []
-                if task == "T4" and name == "retest_case_ids":
-                    # The primary failed case also has an alias, but only
-                    # explicitly supplied related_cases may be recommended.
-                    related = _ids(data.get("related_cases", []), "case_id")
-                    allowed = [alias for alias in allowed if alias in related]
+                if name in t4_scope:
+                    allowed = list(t4_scope[name])
                 if domain is None:
                     continue
                 if field.get("type") == "array":
@@ -354,6 +383,12 @@ def response_schema(task: str, reverse: dict[str, dict[str, str]], data: dict) -
                         field["items"] = {"type": "string", "enum": allowed}
                     else:
                         field["maxItems"] = 0
+                    if name in t4_scope:
+                        # Cardinality and scope agree with strict validation.
+                        # Duplicate IDs are always rejected semantically.
+                        field["maxItems"] = min(field["maxItems"], len(allowed))
+                        if name == "evidence_ids":
+                            field["minItems"] = 1 if allowed else 0
                 elif allowed:
                     if "anyOf" in field:
                         field["anyOf"] = [{"type":"string","enum":allowed},{"type":"null"}]
@@ -414,6 +449,10 @@ def response_schema(task: str, reverse: dict[str, dict[str, str]], data: dict) -
     for name, limit in {"facts":1,"hypotheses":1,"suggestions":1,"impacts":3,"questions":3,"limitations":3}.items():
         if name in props:
             props[name]["maxItems"] = limit
+    if task == "T4" and (not t4_scope["source_ref_id"] or not t4_scope["evidence_ids"]):
+        # No executable or advisory source suggestion can be validated
+        # without a supplied candidate and observed failure evidence.
+        props["suggestions"]["maxItems"] = 0
     return schema
 
 
@@ -512,12 +551,12 @@ def validate_output(task: str, data: dict, content: str) -> dict:
             for row in result["hypotheses"]:
                 _refs(row["source_ref_ids"], allowed_sources)
         else:
-            cases = _ids(data.get("related_cases", []), "case_id")
+            scope = _t4_reference_scope(data)
             by_id = {row["ref_id"]: row for row in sources}
             for row in result["suggestions"]:
-                _refs([row["source_ref_id"]], allowed_sources, mandatory=True)
-                _refs(row["evidence_ids"], evidence, mandatory=True)
-                _refs(row["retest_case_ids"], cases)
+                _refs([row["source_ref_id"]], set(scope["source_ref_id"]), mandatory=True)
+                _refs(row["evidence_ids"], set(scope["evidence_ids"]), mandatory=True)
+                _refs(row["retest_case_ids"], set(scope["retest_case_ids"]))
                 before, after = row["before"], row["after"]
                 snippet = by_id[row["source_ref_id"]].get("snippet")
                 if before is not None and after is not None and before.strip() == after.strip():

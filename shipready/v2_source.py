@@ -5,6 +5,7 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import replace
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
 from . import v2_projects, v2_cases, v2_runs
@@ -135,6 +136,73 @@ def _verified_failures(run, cases, service_prefix):
     return accepted, valid_ids
 
 
+def _historical_build_binding(run, manifest):
+    """Verify stored target identity without treating an expired plan as live approval.
+
+    This is a read-only historical check, not a dispatch, and the registered
+    target digest is not an attestation of a remote service's deployed build.
+    """
+    from .execution_plan import target_digest, SCHEMA, STRICT
+    summary={"status":"LEGACY_UNAVAILABLE","snapshot_content_digest":manifest.get("content_digest"),
+             "registered_target_digest":None,"deployed_build_verified":False,
+             "static_snapshot_binding_verified":False,"runtime_source_scope":"UNKNOWN"}
+    if any(run.get(k)!=manifest.get(k) for k in ("project_id","revision")) or \
+            run.get("mode") not in {None,manifest.get("mode")}:
+        summary["status"]="MISMATCH"
+        return summary
+    plans=run.get("execution_plans")
+    pinned=run.get("planned_cases",[])
+    if plans is None:
+        if not isinstance(pinned,list):
+            summary["status"]="MISMATCH"
+            return summary
+        if any(isinstance(pin,dict) and pin.get("execution_plan_digest") is not None for pin in pinned):
+            summary["status"]="MISMATCH"
+        return summary
+    try:
+        td=target_digest(manifest)
+        if not isinstance(pinned,list) or not isinstance(plans,list) or not 1<=len(plans)==len(pinned)<=30:
+            raise ValueError("invalid plans")
+        grouped=defaultdict(list)
+        for plan in plans:
+            if not isinstance(plan,dict) or not isinstance(plan.get("case_id"),str):
+                raise ValueError("invalid plan")
+            grouped[plan["case_id"]].append(plan)
+        if len(grouped)!=len(pinned):
+            raise ValueError("duplicate plans")
+        seen_pins=set()
+        for pin in pinned:
+            if not isinstance(pin,dict) or not isinstance(pin.get("case_id"),str) or pin["case_id"] in seen_pins or len(grouped[pin["case_id"]])!=1:
+                raise ValueError("missing pin")
+            seen_pins.add(pin["case_id"])
+            plan=grouped[pin["case_id"]][0]
+            if plan.get("schema")!=SCHEMA or (plan.get("project_id"),plan.get("revision"))!=(run["project_id"],run["revision"]) or (
+                type(pin.get("case_version")) is not int or type(plan.get("case_version")) is not int or
+                pin["case_version"]!=plan["case_version"] or plan.get("rule_digest")!=pin.get("rule_digest") or
+                not isinstance(plan.get("rule_digest"),str) or len(plan["rule_digest"])!=64 or
+                any(c not in "0123456789abcdef" for c in plan["rule_digest"])):
+                raise ValueError("scope mismatch")
+            digest=hashlib.sha256(json.dumps({k:v for k,v in plan.items() if k!="plan_digest"},ensure_ascii=False,
+                                 sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+            if digest!=plan.get("plan_digest") or digest!=pin.get("execution_plan_digest") or plan.get("target_digest")!=td:
+                raise ValueError("digest mismatch")
+            created=datetime.fromisoformat(run["created_at"].replace("Z","+00:00"))
+            expires=datetime.fromisoformat(plan["expires_at"].replace("Z","+00:00"))
+            if created.tzinfo is None or expires.tzinfo is None or created>=expires:
+                raise ValueError("plan was not valid at queue time")
+        summary["registered_target_digest"]=td
+        # A separately qualified owner runner may later attest target_build;
+        # registration alone (and service self-report) never enables it here.
+        if manifest.get("mode")=="static" and manifest.get("source_binding")=="verified" and all(p.get("lane")==STRICT for p in plans):
+            summary.update(status="PINNED_STATIC_SNAPSHOT",runtime_source_scope="STATIC_ASSET_SNAPSHOT",
+                           static_snapshot_binding_verified=True)
+        else:
+            summary.update(status="PINNED_TARGET_UNVERIFIED_BUILD",runtime_source_scope="REGISTERED_TARGET_ONLY")
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,OverflowError):
+        summary["status"]="MISMATCH"
+    return summary
+
+
 def _contexts(run_id: str):
     run = v2_runs.get_run(run_id)
     if run.get("run_id", run.get("id")) != run_id:
@@ -143,8 +211,13 @@ def _contexts(run_id: str):
     manifest = v2_projects.get_revision(pid, revision)
     root = v2_projects.snapshot_root(pid, revision)
     index = build_source_index(root, manifest)
-    if run.get("source_binding") not in {None, index.source_binding}:
-        index = replace(index, source_binding="mismatch")
+    binding=_historical_build_binding(run,manifest)
+    run["_source_attribution_binding"]=binding
+    if run.get("source_binding") not in {None,index.source_binding} or binding["status"]=="MISMATCH":
+        index=replace(index,source_binding="mismatch")
+    elif manifest.get("mode") in {"service","combined"}:
+        # Even a pinned registered target does not attest its deployment.
+        index=replace(index,source_binding="unverified") if index.source_binding!="unverified" else index
     service_prefix = (manifest.get("service") or {}).get("path_prefix", "/")
     graph = build_dependency_graph(index)
     cases = []
@@ -182,6 +255,9 @@ def _contexts(run_id: str):
             case_unknowns.append("项目中还有本轮未固定版本的用例；如需全量回归，请人工选择并核验批准版本。")
     except HTTPException:
         case_unknowns.append("其他项目用例不可读取，需人工复核回归范围。")
+    if binding["status"]=="MISMATCH":
+        case_unknowns.append("固定运行的执行计划或目标摘要不一致；不输出基于这次运行的定位或精确回归关系。")
+        cases=[]
     failure_keys, valid_evidence = _verified_failures(run, cases, service_prefix)
     parent = manifest.get("parent_revision")
     old_index = difference = None
@@ -196,15 +272,16 @@ def _contexts(run_id: str):
             unknowns.append("父版本不可用，无法核实实际符号差异。")
     changes, change_unknowns = actual_changes(index, old_index, difference)
     unknowns.extend(change_unknowns)
-    anchors=[]
-    if failure_keys and index.source_binding!="mismatch" and any(
-        isinstance(obs,dict) and obs.get("kind") in {"repeated_submission","row_count","api_field","api_status"} and
-        (obs.get("case_id"),obs.get("assertion_id")) in failure_keys for obs in run.get("observations",[])):
+    anchors=[]; observation_anchors=[]
+    if failure_keys and index.source_binding!="mismatch":
         # Only the digest-rechecked trace view can provide repeat anchors.
         # Existing runs without that view retain static-only candidates.
         trace_context=_trace_links_for_context(run,index,cases)
         anchors=trace_context.get("repeat_anchors",[])
+        if binding["status"] in {"PINNED_STATIC_SNAPSHOT","PINNED_TARGET_UNVERIFIED_BUILD"}:
+            observation_anchors=trace_context.get("observation_anchors",[])
     candidates = rank_candidates(index, run, cases, changes, valid_evidence, repeat_anchors=anchors,
+                                 observation_anchors=observation_anchors,
                                  verified_observations=failure_keys, service_prefix=service_prefix, graph=graph)
     if index.source_binding == "mismatch":
         candidates = []
@@ -219,6 +296,10 @@ def _contexts(run_id: str):
             break
     if index.source_binding != "verified":
         limitations.append("源码与运行版本未核实一致；仅提供静态候选，不做确定归因。")
+    if binding["status"]=="LEGACY_UNAVAILABLE":
+        limitations.append("历史执行计划未采集；保留旧静态候选，不新增运行锚点。")
+    elif binding["status"]=="MISMATCH":
+        limitations.append("执行计划或目标摘要不一致，禁止新归因。")
     if not valid_evidence:
         limitations.append("没有完整可核验的失败断言证据，无法排序源码候选。")
     limitations.append("静态分析仅建议排查位置，不能证明某一行就是缺陷根因。")
@@ -240,17 +321,21 @@ def analyze_run(run_id: str) -> dict:
             "schema":"ImpactCandidate/v1","project_id":index.project_id,"revision":index.revision,"run_id":run_id,
             "source_digest":index.source_file_hashes.get(ref.path),"symbol_id":ref.ref_id,"path":ref.path,
             "span":{"start_line":ref.start_line,"end_line":ref.end_line},"snippet_hash":ref.snippet_hash,
-            "basis":"client_observed_repetition_static_candidate" if row.get("repeat_anchor_id") else row["basis"],
+            "basis":"client_observed_repetition_static_candidate" if row.get("repeat_anchor_id") else
+                    "client_observed_scope_static_candidate" if row.get("observation_anchor_id") else row["basis"],
             "edge_ids":row.get("edge_ids",[]),"confidence":row.get("confidence","static_candidate"),
             "unknown_reason":row.get("unknown_reason"),"retest_case_versions":exact,
             "expanded_or_ambiguous_case_versions":expanded,"evidence_ids":row["evidence_ids"],
-            "repeat_anchor_id":row.get("repeat_anchor_id"),"anchor_evidence_ids":row.get("anchor_evidence_ids",[]),
+            "repeat_anchor_id":row.get("repeat_anchor_id"),"observation_anchor_id":row.get("observation_anchor_id"),
+            "observation_anchor_kind":row.get("observation_anchor_kind"),"anchor_evidence_ids":row.get("anchor_evidence_ids",[]),
             "anchor_event_ids":row.get("anchor_event_ids",[]),"anchor_binding_ids":row.get("anchor_binding_ids",[]),
             "anchor_trace_link_ids":row.get("anchor_trace_link_ids",[]),
             "candidate_only":True,"actual_write_confirmed":False,"source_binding":index.source_binding,
+            "source_attribution_binding":run["_source_attribution_binding"],
             "auto_apply":False})
     return {"run_id": run_id, "project_id": index.project_id, "revision": index.revision,
-            "source_binding": index.source_binding, "source_refs": candidates, "candidates": candidates,
+            "source_binding": index.source_binding, "source_attribution_binding":run["_source_attribution_binding"],
+            "source_refs": candidates, "candidates": candidates,
             "impact_candidates":normalized,
             "limitations": list(dict.fromkeys(limitations)), "candidate_only": True,
             "indexed_symbols": len(index.symbols), "coverage_complete": index.coverage_complete,
@@ -259,9 +344,11 @@ def analyze_run(run_id: str) -> dict:
 
 def _impact(run, index, cases, changes, candidates, unknowns, parent, prefix, graph):
     seeds = changes if parent else [index.symbols[c["ref_id"]] for c in candidates if c["ref_id"] in index.symbols][:3]
-    return build_impact(index, run, cases, seeds, unknowns,
-                        kind="actual_revision_diff" if parent else "predicted_candidate", candidates=candidates,
-                        service_prefix=prefix, graph=graph)
+    result=build_impact(index,run,cases,seeds,unknowns,
+                        kind="actual_revision_diff" if parent else "predicted_candidate",candidates=candidates,
+                        service_prefix=prefix,graph=graph)
+    result["source_attribution_binding"]=run.get("_source_attribution_binding")
+    return result
 
 
 def get_impact(run_id: str) -> dict:
@@ -368,7 +455,11 @@ def _trace_links_for_context(run, index, cases):
 
 def get_trace_links(run_id: str) -> dict:
     run,index,cases,*_rest=_contexts(run_id)
-    return _trace_links_for_context(run,index,cases)
+    result=_trace_links_for_context(run,index,cases)
+    result["source_attribution_binding"]=run.get("_source_attribution_binding")
+    if run.get("_source_attribution_binding",{}).get("status")=="LEGACY_UNAVAILABLE":
+        result["observation_anchors"]=[]
+    return result
 
 
 @router.get("/runs/{run_id}/trace-links")

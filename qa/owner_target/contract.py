@@ -1,6 +1,8 @@
 """Owner exchange negative-control fixture.
 
-This is deliberately not an exposed platform dispatcher or acceptance API.
+This V3 historical probe is deliberately not an exposed platform dispatcher or acceptance API.
+The V4 trusted-controller registration/receipt protocol lives in shipready.owner_target.
+Keep this probe as a no-execution negative regression; it never activates V4.
 Only protocol binding and one-time consumption can be exercised in the
 current environment. A structurally valid self-report stays UNVERIFIED. A
 future independently qualified owner executor and evidence verifier must

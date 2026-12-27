@@ -153,7 +153,14 @@ async function compare() {
     <small class="v2-wrap">策略 {{short(plan.policy_digest)}} · 目标 {{short(plan.target_digest)}}</small>
    </article>
   </details>
-  <details class="v2-panel" aria-label="独立预期审计账本">
+  <details v-if="run.owner_operation_ledger" class="v2-panel" aria-label="独立操作键审计">
+   <summary>独立操作键审计</summary>
+   <p class="v2-muted">七阶段只接受固定版本、可信触发与独立回读的证据；当前无法核验时不复用历史通过结论。</p>
+   <p class="v2-wrap"><strong>当前证据结论：{{run.owner_operation_ledger.status}}</strong> · {{run.owner_operation_ledger.reason_code}}</p>
+   <p v-if="run.owner_operation_ledger.recorded_status" class="v2-muted">历史记录：{{run.owner_operation_ledger.recorded_status}}（不改写）</p>
+   <small v-if="run.owner_operation_ledger.evidence_status">证据：{{run.owner_operation_ledger.evidence_status}}</small>
+  </details>
+  <details v-else class="v2-panel" aria-label="独立预期审计账本">
    <summary>独立预期审计账本（{{run.verdict_ledger?.entries.length||0}}）</summary>
    <p class="v2-muted">分别显示动作执行、断言和证据核验；缺失不算通过，复核不会改写保存的历史结论。</p>
    <p v-if="!run.verdict_ledger" class="v2-muted">尚未读取审计账本。</p>

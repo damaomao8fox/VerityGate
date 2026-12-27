@@ -120,11 +120,16 @@ export interface VerdictEntry {
 export interface VerdictLedger {
   schema: string; status: string; entries: VerdictEntry[]; scope_digest?: string; limitations?: string[]
 }
+export interface OwnerOperationLedger {
+  schema: string; status: string; reason_code: string; evidence_status?: string
+  recorded_status?: string | null; case_id?: string; case_version?: number
+}
 export interface Run {
   run_id: string; project_id: string; revision: string; functional_status: string; status: string
   created_at: string; finished_at?: string | null; recorded_status?: string; source_binding?: string
   cases: RunCase[]; observations: Observation[]; evidence: Evidence[]; events: RunEvent[]; planned_cases?: RunCase[]
   execution_plans?: ExecutionPlan[]; verdict_ledger?: VerdictLedger
+  owner_operation_ledger?: OwnerOperationLedger
 }
 export interface SourceRef {
   ref_id: string; path: string; symbol: string; start_line: number; end_line: number

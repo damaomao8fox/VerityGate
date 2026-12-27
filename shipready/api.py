@@ -33,6 +33,7 @@ from . import __version__
 from .data_lock import hold_data_directory
 from .db import ACTIVE, TERMINAL, RunStore
 from .v2_common import request_scope
+from .qualified_owner_context import OwnerBindings, owner_bindings_scope
 from .projects import (
     AddProjectRevision, CreateProject, MAX_PAYLOAD_BYTES, REVISION,
     ProjectLimitError, ProjectRevisionConflict, ProjectSnapshotError, ProjectStore, ProjectWriteError,
@@ -632,7 +633,12 @@ def create_app(
     data_dir: Path | None = None,
     verifier: Verify | None = None,
     project_verifier: VerifyProject | None = None,
+    owner_bindings: OwnerBindings | None = None,
 ) -> FastAPI:
+    # A trusted local embedder can configure concrete qualified registries.
+    # CLI defaults to None; no JSON/route/project setting can enable this.
+    if owner_bindings is not None and type(owner_bindings) is not OwnerBindings:
+        raise TypeError("Owner runner requires local trusted bindings")
     verify = verifier or _default_verify
     verify_project = project_verifier or _default_project_verify
     v2_components = _v2_components()
@@ -654,13 +660,13 @@ def create_app(
             app.state.tasks = {}
             app.state.capacity = asyncio.Semaphore(1)
             app.state.v2_data_dir = directory
-            with request_scope(directory):
+            with request_scope(directory), owner_bindings_scope(owner_bindings):
                 await _v2_hooks(v2_components, ("recover_interrupted_runs", "recover_interrupted_analysis"))
             try:
                 yield
             finally:
                 try:
-                    with request_scope(directory):
+                    with request_scope(directory), owner_bindings_scope(owner_bindings):
                         await _v2_hooks(v2_components, ("shutdown_runs", "shutdown_analysis"))
                 finally:
                     tasks = list(app.state.tasks.values())
@@ -723,7 +729,7 @@ def create_app(
                     return JSONResponse({"detail": "This workbench accepts local browser actions only."}, status_code=403)
         if v2:
             directory = getattr(request.app.state, "v2_data_dir", data_dir or Path(os.environ.get("SHIPREADY_DATA_DIR", REPO / "var" / "shipready")))
-            with request_scope(directory, request.state.request_id):
+            with request_scope(directory, request.state.request_id), owner_bindings_scope(owner_bindings):
                 response = await call_next(request)
             response.headers.setdefault("X-Request-ID", request.state.request_id)
         else:

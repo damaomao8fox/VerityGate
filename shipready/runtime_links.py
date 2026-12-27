@@ -514,6 +514,181 @@ def _repeat_anchors(index,run,case_map,events,relations,links,obs_map,verified,t
     return result,list(dict.fromkeys(issues))
 
 
+def _observation_anchors(index,run,case_map,events,relations,links,obs_map,verified,truncated,missing_cases,service_prefix):
+    """Source candidates attached to specific client observations or gestures.
+
+    No service-reported span joins, request-body comparisons, cross-clock
+    ordering, or claims about which backend method actually ran are allowed.
+    """
+    if truncated:
+        return [],["运行追踪截断；不新增基于完整时序的源码排查锚点。"]
+    event_by_id={e["event_id"]:e for e in events}
+    by_case=defaultdict(list)
+    links_by_event=defaultdict(list)
+    relations_by_case=defaultdict(list)
+    action_by_target=defaultdict(list)
+    for e in events:by_case[e["case_id"]].append(e)
+    for link in links:links_by_event[link["event_id"]].append(link)
+    for relation in relations:
+        if relation.get("kind") in {"request_response_sequence","response_after_step_change","out_of_order_response"}:
+            relations_by_case[relation["case_id"]].append(relation)
+    for b in index.action_bindings:
+        if b["handler_ref_id"] in index.symbols:
+            action_by_target[b["target"],b["event"]].append(b)
+    output=[];issues=[]
+    for assertion in events:
+        if assertion.get("kind")!="assertion" or assertion.get("status")!="FAIL":
+            continue
+        obs=_event_observation(assertion,obs_map,verified)
+        if not obs or assertion["case_id"] in missing_cases:
+            continue
+        cid=assertion["case_id"];case=case_map[cid]
+        case_events=by_case[cid];steps={s["step_id"]:s for s in case["steps"]}
+        is_api=obs.get("kind","").startswith("api_")
+        cut=assertion["seq"]
+        if not is_api:
+            # Actual DOM measurement precedes screenshot/file sealing. A
+            # response arriving after the read must not be blamed for it.
+            reads=[e for e in case_events if e.get("kind")=="dom_read" and
+                   e.get("assertion_id")==obs["assertion_id"] and e.get("observation_event_id")==assertion["event_id"]]
+            if len(reads)!=1:
+                continue
+            cut=reads[0]["seq"]
+        def record(kind,refs,site_links,rows,binding_ids=(),ambiguous=False,**extra):
+            refs=sorted(set(refs))
+            if not refs or len(refs)>12:
+                if refs:issues.append("实测对应的静态候选超过预算；不选任意部分。")
+                return
+            if len(output)>=60:return
+            rows=list({e["event_id"]:e for e in rows}.values())
+            refs=[r for r in refs if r in index.symbols and index.symbols[r].parse_quality=="static"]
+            if not refs:return
+            evidences=sorted({v for e in [*rows,assertion] for v in _event_evidence(e,verified)})
+            output.append({
+                "anchor_id":stable_id("observed_candidate",index.project_id,index.revision,cid,assertion["event_id"],kind,refs,
+                                      sorted(e["event_id"] for e in rows)),
+                "kind":kind,"run_id":run["run_id"],"project_id":index.project_id,"revision":index.revision,
+                "case_id":cid,"case_version":assertion["case_version"],"assertion_id":obs["assertion_id"],
+                "assertion_event_id":assertion["event_id"],"measurement_cutoff_seq":cut,
+                "source_ref_ids":refs,"event_ids":[e["event_id"] for e in sorted(rows,key=lambda e:e["seq"])],
+                "trace_link_ids":sorted({l["link_id"] for l in site_links}),"binding_ids":sorted(set(binding_ids)),
+                "evidence_ids":evidences,"ambiguous":bool(ambiguous),
+                "basis":"client_observed_scope_static_candidate","candidate_only":True,
+                "coverage_confirmed":False,"backend_execution":"unknown","actual_write_confirmed":False,
+                "unknown_reason":"该请求、动作和失败观察已核实其作用域及顺序；静态源码候选不等于实际执行或错误因果。",
+                **extra})
+        completed_mutations=[]
+        for rel in relations_by_case[cid]:
+            if rel.get("kind")=="out_of_order_response":
+                if is_api:continue
+                ids=[rel.get(k) for k in ("request_event_id","response_event_id","later_request_event_id","later_response_event_id")]
+                rows=[event_by_id.get(i) for i in ids]
+                if any(e is None for e in rows) or max(e["seq"] for e in rows)>=cut:
+                    continue
+                if assertion["event_id"] not in rel.get("following_failed_assertion_event_ids",[]):
+                    continue
+                first,first_end,later,later_end=rows
+                matched=[l for e in (first_end,later_end) for l in links_by_event[e["event_id"]]
+                         if l["kind"]=="http_request_literal_candidate" and l["candidate_only"] is True]
+                refs={l["source_ref_id"] for l in matched}
+                if {l.get("request_id") for l in matched}!={first["request_id"],later["request_id"]}:
+                    continue
+                record("observed_response_reordering",refs,matched,rows,ambiguous=len(refs)!=1,
+                       request_ids=[first["request_id"],later["request_id"]],
+                       observed_method=first["method"],observed_path=_path(first["path"]))
+                continue
+            if rel.get("blocked_or_redirected") or not 100<=rel.get("status",0)<=599 or 300<=rel.get("status",0)<400:
+                continue
+            start=event_by_id.get(rel.get("request_event_id"));end=event_by_id.get(rel.get("response_event_id"))
+            if not start or not end or not start["seq"]<end["seq"]<cut:
+                continue
+            method=start.get("method");path=_path(start.get("path"))
+            if method not in _METHODS or path is None:continue
+            source=start.get("source")
+            if source=="api_step":
+                step=steps.get(start.get("step_id"),{})
+                if step.get("action")!="api" or route_target(step.get("method"),step.get("path"),service_prefix)!=route_target(method,path):
+                    continue
+            elif source=="browser":
+                if start.get("resource_type") not in {"fetch","xhr"}:continue
+            else:continue
+            complete=[e for e in case_events if e.get("request_id")==start.get("request_id") and
+                      e.get("kind")==("api_finished" if source=="api_step" else "request_finished") and
+                      end["seq"]<e["seq"]<cut and
+                      all(e.get(k)==start.get(k) for k in ("method","path","source","step_id"))]
+            matched=[l for l in links_by_event[end["event_id"]] if l.get("request_id")==start.get("request_id") and
+                     l.get("candidate_only") is True and (l.get("kind")=="http_request_literal_candidate" or
+                     (l.get("kind")=="http_route_candidate" and l.get("route_contract",{}).get("mount_static") is True))]
+            front=[l for l in matched if l["kind"]=="http_request_literal_candidate"]
+            back=[l for l in matched if l["kind"]=="http_route_candidate"]
+            if source=="api_step" and is_api and start.get("step_id")==obs.get("step_id") and len(complete)==1:
+                refs={l["source_ref_id"] for l in back}
+                record("observed_assertion_request",refs,back,[start,end,*complete],ambiguous=len(refs)!=1,
+                       request_ids=[start["request_id"]],observed_method=method,observed_path=path)
+            elif source=="browser" and not is_api and assertion["event_id"] in rel.get("following_failed_assertion_event_ids",[]):
+                # Keep the caller and backend contract separate; a client
+                # rendering failure is not in itself a server fault.
+                for group,kind in ((front,"observed_browser_request_literal"),(back,"observed_browser_route")):
+                    refs={l["source_ref_id"] for l in group}
+                    record(kind,refs,group,[start,end],ambiguous=len(refs)!=1,request_ids=[start["request_id"]],
+                           observed_method=method,observed_path=path)
+            if method in _MUTATION_VERBS and len(complete)==1 and 200<=rel["status"]<300 and obs.get("kind") in {
+                "api_field","row_count","repeated_submission","persisted_text","text","text_contains","money_cents"}:
+                # A completed, observed mutating HTTP request is only an
+                # intent/temporal clue (e.g. actual storage write not proven).
+                completed_mutations.append((method,path,start,end,complete[0],back,front))
+        mutations=defaultdict(list)
+        for row in completed_mutations:
+            mutations[row[0],row[1]].append(row)
+        for (method,path),rows in mutations.items():
+            # Repeated cases have their separate stronger V3 anchor. This
+            # entry also handles a single write then independent read.
+            ref_links=[l for row in rows for l in row[5]] # backend route; no span mapping
+            refs={l["source_ref_id"] for l in ref_links}
+            request_ids={row[2]["request_id"] for row in rows}
+            if not refs or {l["request_id"] for l in ref_links}!=request_ids:
+                continue
+            record("observed_preceding_mutation",refs,ref_links,[e for row in rows for e in row[2:5]],
+                   ambiguous=len(refs)!=1 or len(mutations)>1,request_ids=sorted(request_ids),
+                   observed_method=method,observed_path=path)
+        # One completed approved gesture can be relevant when a failed DOM
+        # reader isn't the handler. For same-step bindings use all exact
+        # registrations, not arbitrary similar names.
+        if not is_api:
+            gesture_map={"click":{"click"},"select":{"change","input"},"fill":{"input"}}
+            actions=[]
+            for end in case_events:
+                if end.get("kind")!="step_end" or end["seq"]>=cut or end.get("status")!="OBSERVED":
+                    continue
+                step=steps.get(end.get("step_id"),{})
+                kinds=gesture_map.get(step.get("action"))
+                target=_target_id(step.get("target"))
+                if not kinds or target is None or end.get("action")!=step["action"]:continue
+                observed=_event_observation(end,obs_map,verified)
+                if not observed or observed.get("target")!=step["target"] or observed.get("expected")!=step["action"] or (
+                        observed.get("actual")!={"completed":True} or observed["actual"]["completed"] is not True):
+                    continue
+                start=[e for e in case_events if e.get("kind")=="step_start" and e.get("step_id")==end["step_id"] and
+                       e.get("action")==step["action"] and e["seq"]<end["seq"]]
+                if len(start)!=1:continue
+                bindings=[b for kind in kinds for b in action_by_target[target,kind]]
+                if bindings:actions.append((start[0],end,bindings))
+            exact=[a for a in actions if a[1]["step_id"]==obs.get("step_id")]
+            # When a persisted/count read follows other steps, preserve the
+            # last completed click as a temporal candidate only. Never infer
+            # an emitted submit event, page identity, or login state.
+            if not exact and obs.get("kind") in {"persisted_text","row_count","repeated_submission"} and actions:
+                exact=[max(actions,key=lambda a:a[1]["seq"])]
+            for start,end,bindings in exact:
+                refs={b["handler_ref_id"] for b in bindings}
+                record("observed_action_binding",refs,[],[start,end],binding_ids=[b["binding_id"] for b in bindings],
+                       ambiguous=len(bindings)!=1,request_ids=[],same_step=end["step_id"]==obs.get("step_id"))
+    if len(output)>=60:
+        issues.append("实测源码锚点达到预算，未将部分排序视为完整。")
+        return [],issues
+    return output,list(dict.fromkeys(issues))
+
+
 def build_trace_links(index:SourceIndex, run:dict, cases:list[dict], trace:dict, *, verified_evidence_ids:set[str],
                       backend_trace_authorized:bool=False, service_prefix:str="/")->dict:
     """Create source candidates from a server-validated trace view.
@@ -524,7 +699,7 @@ def build_trace_links(index:SourceIndex, run:dict, cases:list[dict], trace:dict,
     """
     unknowns=[]
     result={"run_id":run.get("run_id"),"project_id":index.project_id,"revision":index.revision,
-            "source_binding":index.source_binding,"links":[],"runtime_relations":[],"repeat_anchors":[],
+            "source_binding":index.source_binding,"links":[],"runtime_relations":[],"repeat_anchors":[],"observation_anchors":[],
             "unknowns":unknowns,"candidate_only":True,"coverage_confirmed":False,
             "backend_execution":"unknown","trace_truncated":False,"missing_case_ids":[]}
     if any(trace.get(k)!=run.get(k) for k in ("run_id","project_id","revision")) or \
@@ -695,6 +870,10 @@ def build_trace_links(index:SourceIndex, run:dict, cases:list[dict], trace:dict,
     anchors,issues=_repeat_anchors(index,run,case_map,events,relations,links,obs_map,verified_evidence_ids,
                                   result["trace_truncated"],set(result["missing_case_ids"]),service_prefix)
     result["repeat_anchors"]=anchors
+    unknowns.extend(issues)
+    observed,issues=_observation_anchors(index,run,case_map,events,relations,links,obs_map,verified_evidence_ids,
+                                      result["trace_truncated"],set(result["missing_case_ids"]),service_prefix)
+    result["observation_anchors"]=observed
     unknowns.extend(issues)
     result["unknowns"]=list(dict.fromkeys(unknowns))[:80]
     return result

@@ -326,3 +326,22 @@ def verify_execution_plan(plan: dict, revision: dict, case: dict, *,
         )
     except (KeyError,TypeError,ValueError,AttributeError,RecursionError,OverflowError):
         return False
+
+
+def owner_policy_digest(qualification_digest: str, origin_ids: list[str], action_manifest_digest: str) -> str:
+    """Bind a controller-qualified owner lane to its exact measured policy.
+
+    This pure function is not an authorization API. Only the installed
+    OwnerTargetRuntime's registered identity can dispatch such a plan.
+    """
+    if not all(isinstance(v,str) and _SHA.fullmatch(v) for v in (qualification_digest,action_manifest_digest)):
+        raise ValueError("owner policy digest invalid")
+    return _digest({"schema":"shipready.owner-execution-policy/v1","qualification_digest":qualification_digest,
+                    "action_manifest_digest":action_manifest_digest,"allowed_origin_ids":origin_ids,
+                    "policy":{"browser_sandbox":"enabled","application_csp":"unchanged",
+                              "system_egress":"default_deny_registered_origins_only",
+                              "host_mounts":"absent","physical_devices":"absent",
+                              "roles":"fresh_synthetic_context_by_approved_scope",
+                              "credentials":"operator_side_only_no_export",
+                              "trigger":"actual_click_or_enter_no_api_substitution",
+                              "dispatch":"one_challenge_bounded_lifetime_one_attempt_each_action"}})
