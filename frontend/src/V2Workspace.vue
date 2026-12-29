@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import ThemeButton from './ThemeButton.vue'
 import Icon from './Icon.vue'
 import V2ProjectImport from './V2ProjectImport.vue'
 import V2CaseEditor from './V2CaseEditor.vue'
@@ -288,7 +289,7 @@ onUnmounted(()=>{++scope;++loadToken;++runToken;++revisionToken;++fileToken;++hi
  <div class="app-shell v2-shell">
   <header class="v2-topbar">
    <div class="brand"><span class="brand-logomark"><Icon name="logo" :size="24"/></span><div><strong>Verity<span>Gate</span></strong><span class="brand-caption">升级版验收工作台</span></div></div>
-   <div class="v2-row v2-actions"><span class="scope-chip"><Icon name="lock" :size="14"/> 本地隔离</span><button class="button button-quiet" @click="emit('legacy')">经典工作台</button><button class="button button-main" @click="projectImport?.open()">导入多文件项目</button></div>
+   <div class="v2-row v2-actions"><span class="scope-chip"><Icon name="lock" :size="14"/> 本地隔离</span><button class="button button-quiet" @click="emit('legacy')">经典工作台</button><ThemeButton /><button class="button button-main" @click="projectImport?.open()">导入多文件项目</button></div>
   </header>
   <div class="v2-layout">
    <aside class="v2-side" aria-label="升级版项目及运行">

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import ThemeButton from './ThemeButton.vue'
 import Icon from './Icon.vue'
 import FailureReview from './FailureReview.vue'
 import RunComparison from './RunComparison.vue'
@@ -418,7 +419,7 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
       <span class="header-slash" aria-hidden="true">/</span>
       <div class="workspace-title"><Icon name="layers" :size="15"/> 本地工作台</div>
       <div class="top-actions">
-        <button type="button" class="button button-quiet upgrade-trigger" @click="emit('upgrade')"><Icon name="layers" :size="15"/> 升级工作台</button>
+        <button type="button" class="button button-quiet upgrade-trigger" @click="emit('upgrade')"><Icon name="layers" :size="15"/> 升级工作台</button><ThemeButton />
         <span class="scope-chip"><Icon name="lock" :size="13"/> 隔离执行</span>
         <span class="connection" :data-state="connected ? 'up' : connected === false ? 'down' : 'wait'"><i></i>{{ statusText }}</span>
         <button type="button" class="button button-quiet import-trigger" @click="showProjectImport"><Icon name="box" :size="15"/> 导入项目</button>

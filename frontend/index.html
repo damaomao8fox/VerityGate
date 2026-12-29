@@ -4,6 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#0c0e13">
+    <script>
+      try {
+        if (localStorage.getItem('veritygate.theme') === 'light') {
+          document.documentElement.dataset.theme = 'light'
+          document.querySelector('meta[name="theme-color"]').content = '#ffffff'
+        }
+      } catch {}
+    </script>
     <meta name="description" content="VerityGate 软件交付验收工作台">
     <title>VerityGate · 交付验收工作台</title>
   </head>
