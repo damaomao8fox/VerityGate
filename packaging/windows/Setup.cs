@@ -5,7 +5,45 @@ using System.Windows.Forms;
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Win32;
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
 class Setup {
+    // A previous uninstall can leave local data, including files beside var.
+    static void InstallFiles(string stage, string target) {
+        if(!Directory.Exists(target)) {
+            Directory.Move(stage,target);
+            return;
+        }
+        if(File.Exists(Path.Combine(target,"VerityGate.exe")) || File.Exists(Path.Combine(target,"inventory.txt")))
+            throw new IOException("请先卸载已安装的 VerityGate。需要保留数据时，请在清理提示中选择否。");
+        var moved = new System.Collections.Generic.List<string>();
+        string old = Path.Combine(target,"uninstall.exe");
+        string backup = stage + ".old";
+        try {
+            if(File.Exists(old)) File.Move(old,backup);
+            foreach(string path in Directory.GetFiles(stage,"*",SearchOption.AllDirectories)) {
+                string relative=path.Substring(stage.Length+1);
+                string destination=Path.Combine(target,relative);
+                string parent=target;
+                foreach(string part in relative.Split(Path.DirectorySeparatorChar)) {
+                    parent=Path.Combine(parent,part);
+                    if(parent==destination) break;
+                    if(!Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                    RemoveApp.CheckDirectory(parent);
+                }
+                File.Move(path,destination);
+                moved.Add(destination);
+            }
+        } catch {
+            foreach(string path in moved) {
+                File.Move(path,Path.Combine(stage,path.Substring(target.Length+1)));
+            }
+            if(File.Exists(backup)) File.Move(backup,old);
+            throw;
+        }
+        Directory.Delete(stage,true);
+        if(File.Exists(backup)) File.Delete(backup);
+    }
     [STAThread] static void Main(string[] args) {
         Application.EnableVisualStyles();
         bool test=args.Length==1 && args[0]=="--test";
@@ -19,7 +57,9 @@ class Setup {
         form.Controls.Add(bar);
         if(!test)form.Show();
         try {
-            if(Directory.Exists(target))throw new Exception("安装目录已存在，请先卸载旧版。");
+            Directory.CreateDirectory(root);
+            RemoveApp.CheckDirectory(root);
+            if(Directory.Exists(target)) RemoveApp.CheckDirectory(target);
             Directory.CreateDirectory(stage);
             using(var data=Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))
             using(var zip=new ZipArchive(data,ZipArchiveMode.Read)){
@@ -32,7 +72,7 @@ class Setup {
                     if(++bar.Value%30==0)Application.DoEvents();
                 }
             }
-            Directory.Move(stage,target);
+            InstallFiles(stage,target);
             string exe=Path.Combine(target,"VerityGate.exe");
             if(test)return;
             Type shell=Type.GetTypeFromProgID("WScript.Shell");
@@ -43,11 +83,17 @@ class Setup {
             shortcut.Save();
             using(var reg=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\VerityGate")){
                 reg.SetValue("DisplayName","VerityGate (x64)");
-                reg.SetValue("DisplayVersion","1.0.0");
+                reg.SetValue("DisplayVersion","1.1.0");
                 reg.SetValue("UninstallString","\""+Path.Combine(target,"uninstall.exe")+"\"");
             }
             form.Hide();
             Process.Start(exe);
-        } catch(Exception ex){Environment.ExitCode=1;if(test)Console.Error.WriteLine(ex);else MessageBox.Show(ex.Message,"VerityGate");}
+        } catch(Exception ex){
+            Environment.ExitCode=1;
+            if(Directory.Exists(stage) && !File.Exists(stage+".old")) {
+                try { Directory.Delete(stage,true); } catch(IOException) {}
+            }
+            if(test)Console.Error.WriteLine(ex);else MessageBox.Show(ex.Message,"VerityGate");
+        }
     }
 }

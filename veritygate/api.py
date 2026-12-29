@@ -12,6 +12,7 @@ import logging
 import mimetypes
 import os
 import re
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -25,7 +26,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -81,6 +82,11 @@ STATUS_ALIASES = {
 }
 Verify = Callable[[str, str, Path, Callable[[dict[str, Any]], None]], Awaitable[dict[str, Any]]]
 VerifyProject = Callable[[dict[str, Any], Path, Callable[[dict[str, Any]], None]], Awaitable[dict[str, Any]]]
+
+
+class RunName(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class NewRun(BaseModel):
@@ -645,6 +651,7 @@ def create_app(
             artifacts.mkdir(parents=True, exist_ok=True)
             store = RunStore(directory / "runs.sqlite3")
             store.initialize()
+            store.resume_history_cleanup(artifacts)
             store.recover()
             projects = ProjectStore(directory / "projects")
             projects.initialize()
@@ -806,10 +813,11 @@ def create_app(
             app.state.tasks.pop(run_id, None)
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> dict[str, Any]:
         return {
             "status": "ok", "version": __version__, "fixture_ids": FIXTURES,
             "live_configured": _live_configured(),
+            "pending_history_cleanup_count": request.app.state.store.pending_history_cleanup_count(),
         }
 
     def queue_run(
@@ -929,6 +937,33 @@ def create_app(
     @app.get("/api/runs/{run_id}")
     async def read_run(run_id: str, request: Request) -> dict[str, Any]:
         return require_run(request, run_id)
+
+    @app.patch("/api/runs/{run_id}")
+    async def rename_run(run_id: str, body: RunName, request: Request) -> dict[str, Any]:
+        if not request.app.state.store.rename(run_id, body.name):
+            raise HTTPException(404, "找不到运行记录。")
+        return require_run(request, run_id)
+
+    @app.delete("/api/runs/{run_id}/history")
+    async def delete_history(run_id: str, request: Request) -> Response:
+        current = require_run(request, run_id)
+        if current["status"] in ACTIVE or run_id in request.app.state.tasks:
+            raise HTTPException(409, "请等待运行结束后再删除。")
+        try:
+            result = request.app.state.store.delete_finished(run_id, request.app.state.artifacts)
+        except ValueError:
+            raise HTTPException(409, "无法安全识别证据目录，未删除记录。") from None
+        except sqlite3.Error:
+            LOGGER.exception("Could not commit history deletion")
+            raise HTTPException(503, "暂时无法保存删除请求，请刷新后重试。") from None
+        if result is None:
+            raise HTTPException(404, "找不到运行记录。")
+        if result == "pending":
+            return JSONResponse({
+                "id": run_id, "cleanup_pending": True,
+                "message": "运行记录已删除，但证据文件尚未全部清理。释放文件占用并重启 VerityGate 后将重试。",
+            }, status_code=202)
+        return JSONResponse({"id": run_id, "cleanup_pending": False})
 
     @app.delete("/api/runs/{run_id}")
     async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:

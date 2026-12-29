@@ -54,6 +54,21 @@ class BackendTests(unittest.TestCase):
     def app(self, stub=stub_verify):
         return create_app(data_dir=self.data, verifier=stub)
 
+    def test_manage_history(self):
+        with TestClient(self.app()) as c:
+            record = c.post("/api/runs", json={"fixture": "good"}).json()
+            path = "/api/runs/" + record["id"]
+            wait_run(c, record["id"])
+            self.assertEqual(c.patch(path, json={"name": "  "}).status_code, 422)
+            self.assertEqual(c.patch(path, json={"name": "  验收一  "}).json()["display_name"], "验收一")
+            self.assertEqual(c.get("/api/runs").json()[0]["display_name"], "验收一")
+            folder = self.data / "evidence" / record["id"]
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(c.delete(path + "/history").status_code, 200)
+            self.assertFalse(folder.exists())
+            self.assertEqual(c.get(path).status_code, 404)
+            self.assertEqual(c.delete(path + "/history").status_code, 404)
+
     def test_validation_and_origin(self):
         with TestClient(self.app()) as c:
             self.assertEqual(c.get("/api/health").json()["fixture_ids"], ["good", "faulty"])

@@ -279,6 +279,7 @@ def qualify_workbench(client: Client, port: int, output: Path) -> dict:
                     and report['model_mode'] == 'mock', 'wrong JSON was downloaded')
             page.screenshot(path=str(output / 'project-result.png'))
             nav.get_by_role('button', name='内置样例', exact=True).click()
+            page.locator('dialog[aria-labelledby="dialog-title"]').get_by_text('返回').click()
             expect(page.get_by_role('button', name='新建验收', exact=True)).to_be_visible()
             nav.get_by_role('button', name=re.compile(name)).click()
             expect(screenshot).to_have_attribute('src', re.compile('/api/runs/' + run['id'] + '/artifacts/'))

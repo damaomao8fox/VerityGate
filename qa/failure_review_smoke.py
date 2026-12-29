@@ -35,6 +35,20 @@ PROJECT = 'QA Evidence Review'
 PNG = re.compile(r'[a-zA-Z0-9_.-]+\.png\Z')
 
 
+def _serve_until_input_closes():
+    """Let the test parent stop the actual Uvicorn process, even through a Windows venv launcher."""
+    from threading import Thread
+    import uvicorn
+
+    server = uvicorn.Server(uvicorn.Config('veritygate.api:app', host='127.0.0.1', port=0,
+                                          access_log=False, timeout_graceful_shutdown=5))
+    def stop_on_eof():
+        sys.stdin.buffer.read(1)
+        server.should_exit = True
+    Thread(target=stop_on_eof, daemon=True).start()
+    server.run()
+
+
 @contextmanager
 def workbench_server():
     require((ROOT / 'frontend' / 'dist' / 'index.html').is_file(),
@@ -45,11 +59,13 @@ def workbench_server():
         env.update(VERITYGATE_DATA_DIR=str(base / 'private-state'), VERITYGATE_LIVE_ENABLED='0', PYTHONIOENCODING='utf-8')
         log_path = base / 'workbench.log'
         opts = {'start_new_session': True} if os.name != 'nt' else {}
+        command = [sys.executable, '-m', 'uvicorn', 'veritygate.api:app', '--host', '127.0.0.1', '--port', '0', '--no-access-log']
+        if os.name == 'nt':
+            command = [sys.executable, '-B', '-c', 'from qa.failure_review_smoke import _serve_until_input_closes; _serve_until_input_closes()']
         with log_path.open('wb') as log:
-            proc = subprocess.Popen(
-                [sys.executable, '-m', 'uvicorn', 'veritygate.api:app', '--host', '127.0.0.1', '--port', '0', '--no-access-log'],
-                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **opts,
-            )
+            proc = subprocess.Popen(command, cwd=ROOT, env=env,
+                                    stdin=subprocess.PIPE if os.name == 'nt' else subprocess.DEVNULL,
+                                    stdout=log, stderr=subprocess.STDOUT, **opts)
         try:
             deadline = monotonic() + 25
             while monotonic() < deadline and proc.poll() is None:
@@ -69,25 +85,29 @@ def workbench_server():
             print(safe_log(log_path.read_text(encoding='utf-8', errors='replace')[-5000:]), file=sys.stderr)
             raise
         finally:
+            if proc.stdin is not None:
+                proc.stdin.close()  # EOF reaches Uvicorn, not just the intermediate venv launcher.
             if proc.poll() is None:
-                if os.name == 'nt':
-                    proc.terminate()
-                else:
+                if os.name != 'nt':
                     os.killpg(proc.pid, signal.SIGTERM)
                 try:
-                    proc.wait(timeout=12)
-                except subprocess.TimeoutExpired:
+                    proc.wait(timeout=20)
+                except subprocess.TimeoutExpired as exc:
                     if os.name == 'nt':
-                        proc.kill()
+                        # Scope the emergency fallback to this exact child/descendants.
+                        subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
+                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
                     else:
                         os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait(timeout=10)
+                    raise CheckFailure('isolated workbench did not stop gracefully within 20 seconds') from exc
 
 
 def fixture_run(page, client: Client, origin: str, fixture: str) -> dict:
     page.get_by_role('button', name='新建验收', exact=True).click()
     modal = page.get_by_role('dialog', name='新建验收')
     expect(modal).to_be_visible()
+    modal.locator('input[name="fixture"]:checked').uncheck()
     modal.locator(f'input[name="fixture"][value="{fixture}"]').check()
     modal.locator('input[name="model-mode"][value="mock"]').check()
     with page.expect_response(lambda r: r.url == origin + '/api/runs' and r.request.method == 'POST') as posted:

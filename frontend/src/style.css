@@ -107,6 +107,16 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .rail-section-label span:last-child { font-family: Consolas, monospace; }
 .rail-empty { color: var(--muted); font-size: 12px; margin: 10px 8px; }
 .run-list { display: grid; gap: 4px; max-height: 68vh; overflow: auto; padding: 1px; }
+.history-entry { display:flex; min-width:0; align-items:center; gap:2px; }
+.history-entry .run-card { flex:1; min-width:0; gap:5px; padding:6px 4px; }
+.record-menu { flex:none; width:26px; height:32px; border:0; background:transparent; color:var(--muted); border-radius:5px; font-size:12px; }
+.record-menu:hover,.record-menu:focus-visible { color:var(--ink); background:var(--border-soft); }
+#record-name { display:block; width:100%; margin-top:7px; padding:9px 12px; color:var(--ink); background:var(--panel-deep); border:1px solid var(--border); border-radius:6px; }
+.dialog-actions .record-delete { margin-right:auto; }
+.dialog-actions .button-stop { margin-top:0; }
+.record-warning { color:var(--fail); overflow-wrap:anywhere; }
+@media(max-width:1075px) { .history-entry .run-card-icon {display:none} }
+@media(max-width:570px) { .history-entry {flex:0 0 190px} }
 .run-card {
   position: relative; display: flex; align-items: center; gap: 8px; min-width: 0;
   background: transparent; text-align: left; border: 1px solid transparent;

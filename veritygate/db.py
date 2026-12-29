@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
+import shutil
+import stat
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+LOGGER = logging.getLogger(__name__)
+_RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 ACTIVE = frozenset({"QUEUED", "RUNNING"})
 TERMINAL = frozenset({"PASS", "FAIL", "PARTIAL", "BLOCKED", "UNVERIFIED", "CANCELLED"})
@@ -72,6 +79,13 @@ class RunStore:
                     if con.execute("PRAGMA foreign_key_check").fetchone():
                         raise RuntimeError("Run migration would leave inconsistent history. The database was not changed.")
                     con.execute("PRAGMA user_version = 2")
+                if 'display_name' not in {r['name'] for r in con.execute("PRAGMA table_info(runs)")}:
+                    con.execute("ALTER TABLE runs ADD COLUMN display_name TEXT")
+                con.execute("""CREATE TABLE IF NOT EXISTS history_cleanup (
+                    run_id TEXT PRIMARY KEY NOT NULL CHECK(
+                        length(run_id)=32 AND run_id NOT GLOB '*[^0-9a-f]*'
+                    )
+                )""")
                 con.commit()
             except BaseException:
                 con.rollback()
@@ -182,6 +196,7 @@ class RunStore:
     def _serialize(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
+            **({"display_name": row["display_name"]} if row["display_name"] else {}),
             "fixture": row["fixture"],
             "status": row["status"],
             "model_mode": row["model_mode"],
@@ -214,6 +229,64 @@ class RunStore:
                 "SELECT * FROM runs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (limit, offset)
             ))
             return [{**self._serialize(row), "events": self._events(con, row["id"])} for row in rows]
+
+    def rename(self, run_id: str, name: str) -> bool:
+        with self._open() as con:
+            return con.execute("UPDATE runs SET display_name=? WHERE id=?", (name, run_id)).rowcount == 1
+
+    def delete_finished(self, run_id: str, artifacts: Path) -> Literal["deleted", "pending"] | None:
+        """Commit the deletion and its cleanup intent together, before touching any evidence."""
+        if not _RUN_ID.fullmatch(run_id):
+            raise ValueError("Invalid generated run id")
+        with self._open() as con:
+            removed = con.execute(
+                "DELETE FROM runs WHERE id=? AND status NOT IN ('QUEUED','RUNNING')", (run_id,)
+            ).rowcount
+            if not removed:
+                return None
+            con.execute("INSERT OR IGNORE INTO history_cleanup(run_id) VALUES (?)", (run_id,))
+        # After a crash SQLite contains either the complete history or an
+        # explicit, committed cleanup job. No directory scan is needed.
+        return "deleted" if self._clean_history_files(run_id, artifacts) else "pending"
+
+    def pending_history_cleanup_count(self) -> int:
+        with self._open() as con:
+            return con.execute("SELECT count(*) FROM history_cleanup").fetchone()[0]
+
+    def resume_history_cleanup(self, artifacts: Path) -> None:
+        with self._open() as con:
+            pending = [row[0] for row in con.execute("SELECT run_id FROM history_cleanup")]
+        for run_id in pending:
+            self._clean_history_files(run_id, artifacts)
+
+    def _clean_history_files(self, run_id: str, artifacts: Path) -> bool:
+        try:
+            with self._open() as con:
+                con.execute("BEGIN IMMEDIATE")
+                if not con.execute("SELECT 1 FROM history_cleanup WHERE run_id=?", (run_id,)).fetchone():
+                    return True
+                if con.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone():
+                    # A restored record wins over an obsolete cleanup request.
+                    LOGGER.warning("Skipped pending cleanup for a restored history record: %s", run_id)
+                else:
+                    if not _RUN_ID.fullmatch(run_id) or artifacts != artifacts.resolve(strict=True):
+                        raise OSError("Invalid history evidence location")
+                    folder = artifacts / run_id
+                    try:
+                        entry = folder.lstat()
+                    except FileNotFoundError:
+                        pass  # Removal completed before an interrupted queue acknowledgement.
+                    else:
+                        if (not stat.S_ISDIR(entry.st_mode)
+                                or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                                or folder.resolve(strict=True).parent != artifacts):
+                            raise OSError("Not an ordinary run evidence directory")
+                        shutil.rmtree(folder)
+                con.execute("DELETE FROM history_cleanup WHERE run_id=?", (run_id,))
+            return True
+        except (OSError, sqlite3.Error, RuntimeError):
+            LOGGER.warning("History evidence cleanup pending for %s; will retry at startup", run_id, exc_info=True)
+            return False
 
     def stream_state(self, run_id: str, after: int) -> tuple[str, list[dict[str, Any]]] | None:
         with self._open() as con:

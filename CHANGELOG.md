@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+- Reopen the built-in sample picker and run both samples with independent results.
+- Rename runs and confirm history deletion. Retry pending evidence cleanup on restart.
+- Choose whether to keep local data on Windows uninstall and reuse it on reinstall.
+
 ## 1.0.0
 - Make measured failures easier to review in the workbench, with their expected and observed results, original browser evidence, and screenshot inspection.
 - Keep troubleshooting rooted in local case results and evidence. Optional live-model priority and category labels remain advisory and separate.

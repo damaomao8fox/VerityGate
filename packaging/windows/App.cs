@@ -4,6 +4,8 @@ using System.Windows.Forms;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
 class App : Form {
     Process server;
     string root = AppDomain.CurrentDomain.BaseDirectory;
