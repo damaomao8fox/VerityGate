@@ -47,6 +47,7 @@ export interface RunMetadata {
   model_triage?: ModelTriage
 }
 export interface Run {
+  display_name?: string
   id: string
   fixture: RunFixture
   status: string

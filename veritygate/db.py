@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -72,6 +73,8 @@ class RunStore:
                     if con.execute("PRAGMA foreign_key_check").fetchone():
                         raise RuntimeError("Run migration would leave inconsistent history. The database was not changed.")
                     con.execute("PRAGMA user_version = 2")
+                if 'display_name' not in {r['name'] for r in con.execute("PRAGMA table_info(runs)")}:
+                    con.execute("ALTER TABLE runs ADD COLUMN display_name TEXT")
                 con.commit()
             except BaseException:
                 con.rollback()
@@ -182,6 +185,7 @@ class RunStore:
     def _serialize(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
+            **({"display_name": row["display_name"]} if row["display_name"] else {}),
             "fixture": row["fixture"],
             "status": row["status"],
             "model_mode": row["model_mode"],
@@ -214,6 +218,20 @@ class RunStore:
                 "SELECT * FROM runs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (limit, offset)
             ))
             return [{**self._serialize(row), "events": self._events(con, row["id"])} for row in rows]
+
+    def rename(self, run_id: str, name: str) -> bool:
+        with self._open() as con:
+            return con.execute("UPDATE runs SET display_name=? WHERE id=?", (name, run_id)).rowcount == 1
+
+    def delete_finished(self, run_id: str, artifacts: Path) -> bool:
+        folder = artifacts / run_id
+        with self._open() as con:
+            removed = con.execute(
+                "DELETE FROM runs WHERE id=? AND status NOT IN ('QUEUED','RUNNING')", (run_id,)
+            ).rowcount
+            if removed and folder.exists():
+                shutil.rmtree(folder)
+            return bool(removed)
 
     def stream_state(self, run_id: str, after: int) -> tuple[str, list[dict[str, Any]]] | None:
         with self._open() as con:

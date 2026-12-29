@@ -88,6 +88,7 @@ def fixture_run(page, client: Client, origin: str, fixture: str) -> dict:
     page.get_by_role('button', name='新建验收', exact=True).click()
     modal = page.get_by_role('dialog', name='新建验收')
     expect(modal).to_be_visible()
+    modal.locator('input[name="fixture"]:checked').uncheck()
     modal.locator(f'input[name="fixture"][value="{fixture}"]').check()
     modal.locator('input[name="model-mode"][value="mock"]').check()
     with page.expect_response(lambda r: r.url == origin + '/api/runs' and r.request.method == 'POST') as posted:

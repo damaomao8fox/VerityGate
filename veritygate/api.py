@@ -25,7 +25,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -81,6 +81,11 @@ STATUS_ALIASES = {
 }
 Verify = Callable[[str, str, Path, Callable[[dict[str, Any]], None]], Awaitable[dict[str, Any]]]
 VerifyProject = Callable[[dict[str, Any], Path, Callable[[dict[str, Any]], None]], Awaitable[dict[str, Any]]]
+
+
+class RunName(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=60, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class NewRun(BaseModel):
@@ -929,6 +934,24 @@ def create_app(
     @app.get("/api/runs/{run_id}")
     async def read_run(run_id: str, request: Request) -> dict[str, Any]:
         return require_run(request, run_id)
+
+    @app.patch("/api/runs/{run_id}")
+    async def rename_run(run_id: str, body: RunName, request: Request) -> dict[str, Any]:
+        if not request.app.state.store.rename(run_id, body.name):
+            raise HTTPException(404, "找不到运行记录。")
+        return require_run(request, run_id)
+
+    @app.delete("/api/runs/{run_id}/history")
+    async def delete_history(run_id: str, request: Request) -> dict[str, str]:
+        current = require_run(request, run_id)
+        if current["status"] in ACTIVE or run_id in request.app.state.tasks:
+            raise HTTPException(409, "请等待运行结束后再删除。")
+        try:
+            if not request.app.state.store.delete_finished(run_id, request.app.state.artifacts):
+                raise HTTPException(404, "找不到运行记录。")
+        except OSError:
+            raise HTTPException(409, "无法清理运行文件，请关闭占用文件的程序后重试。") from None
+        return {"id": run_id}
 
     @app.delete("/api/runs/{run_id}")
     async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:

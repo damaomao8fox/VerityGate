@@ -48,7 +48,13 @@ const streamState = ref<'idle' | 'connecting' | 'live' | 'polling'>('idle')
 const eventBuffer = ref<EvidenceEvent[]>([])
 const submitting = ref(false)
 const cancelling = ref(false)
-const selectedFixture = ref<Fixture>('faulty')
+const selectedFixtures = ref<Fixture[]>(['faulty'])
+const recordDialog = ref<HTMLDialogElement>()
+const editing = ref<Run>()
+const recordName = ref('')
+const recordError = ref('')
+const savingRecord = ref(false)
+const confirmingDelete = ref(false)
 const modelMode = ref<ModelMode>('mock')
 const dialog = ref<HTMLDialogElement>()
 const lightbox = ref<HTMLDialogElement>()
@@ -84,6 +90,7 @@ function fixtureName(value: RunFixture | undefined) {
     : '内置样例'
 }
 function runLabel(item: Run) {
+  if (item.display_name) return item.display_name
   if (!isProjectFixture(item.fixture)) return fixtureName(item.fixture)
   const digest = runProjectRevision(item)
   return digest ? '版本 ' + digest.slice(0, 8) : '项目验收记录'
@@ -369,24 +376,84 @@ async function startProject() {
 }
 
 async function openNew() {
+  await chooseProject('')
+  if (submitting.value || dialog.value?.open) return
   formError.value = ''
+  if (!selectedFixtures.value.length) selectedFixtures.value = ['faulty']
   await nextTick()
   dialog.value?.showModal()
 }
 async function createRun() {
-  if (submitting.value) return
+  if (submitting.value || !selectedFixtures.value.length) return
   submitting.value = true
   formError.value = ''
+  const created: Run[] = []
+  const mode = modelMode.value
   try {
-    const value = await api<Run>('/api/runs', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fixture: selectedFixture.value, model_mode: modelMode.value }),
-    })
-    connected.value = true
+    for (const fixture of [...selectedFixtures.value]) {
+      const value = await api<Run>('/api/runs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fixture, model_mode: mode }),
+      })
+      connected.value = true
+      created.push(value)
+      runs.value = [value, ...runs.value.filter(item => item.id !== value.id)]
+    }
     dialog.value?.close()
-    await selectRun(value.id, value)
-  } catch (error) { formError.value = errorText(error) }
+  } catch (error) {
+    selectedFixtures.value = selectedFixtures.value.filter(f => !created.some(r => r.fixture === f))
+    formError.value = (created.length ? '已创建一项，仅重试剩余样例。' : '') + errorText(error)
+  }
   finally { submitting.value = false }
+  if (created.length) await selectRun(created[0].id, created[0])
+}
+
+function manageRecord(item: Run) {
+  editing.value = item
+  recordName.value = runLabel(item)
+  recordError.value = ''
+  confirmingDelete.value = false
+  recordDialog.value?.showModal()
+}
+
+async function saveRecord() {
+  const item = editing.value
+  if (!item || savingRecord.value) return
+  savingRecord.value = true
+  recordError.value = ''
+  try {
+    if (confirmingDelete.value) {
+      await api(base(item.id) + '/history', { method: 'DELETE' })
+      runs.value = runs.value.filter(r => r.id !== item.id)
+      if (runId.value === item.id) await selectRun(scopedRuns.value[0]?.id ?? '')
+      else comparing.value = false
+    } else {
+      const saved = await api<Run>(base(item.id), {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: recordName.value.trim() }),
+      })
+      const entry = runs.value.find(r => r.id === saved.id)
+      if (entry) entry.display_name = saved.display_name
+      if (run.value?.id === saved.id) run.value.display_name = saved.display_name
+    }
+    recordDialog.value?.close()
+  } catch (error) { recordError.value = errorText(error) }
+  finally { savingRecord.value = false }
+}
+
+let checkingHistory = false
+async function refreshBackgroundRuns() {
+  if (checkingHistory) return
+  const pending = runs.value.filter(item => item.id !== runId.value && isActive(item.status))
+  if (!pending.length) return
+  checkingHistory = true
+  try {
+    await Promise.allSettled(pending.map(async item => {
+      const latest = await api<Run>(base(item.id))
+      if (item.id !== runId.value && !isActive(latest.status)) Object.assign(item, latest)
+    }))
+  }
+  finally { checkingHistory = false }
 }
 async function cancel() {
   if (!run.value || !isActive(run.value.status) || cancelling.value) return
@@ -405,8 +472,12 @@ function expandImage() {
   lightbox.value.showModal()
 }
 
-onMounted(() => void load())
-onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
+let historyTimer: number
+onMounted(() => {
+  void load()
+  historyTimer = window.setInterval(refreshBackgroundRuns, 2000)
+})
+onUnmounted(() => { window.clearInterval(historyTimer); ++revision; ++historyRequest; stopStream() })
 </script>
 
 <template>
@@ -435,7 +506,7 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
           <button type="button" class="button icon-button" title="导入本地项目" aria-label="导入本地项目" @click="showProjectImport"><Icon name="plus" :size="15"/></button>
         </div>
         <nav class="project-nav" aria-label="选择项目">
-          <button type="button" class="project-row" :aria-pressed="!projectId" @click="chooseProject('')"><Icon name="box" :size="15"/><span>内置样例</span></button>
+          <button type="button" class="project-row" :aria-pressed="!projectId" @click="openNew"><Icon name="box" :size="15"/><span>内置样例</span></button>
           <button v-for="project in projects" :key="project.id" type="button" class="project-row" :aria-pressed="projectId === project.id"
             :title="project.name" @click="chooseProject(project.id)"><Icon name="file" :size="15"/><span>{{ project.name }}</span><small>{{ project.checks_count }}</small></button>
         </nav>
@@ -447,15 +518,18 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
         </div>
         <div class="rail-section-label"><span>最近运行</span><span>{{ scopedRuns.length }}</span></div>
         <div class="run-list" v-if="scopedRuns.length">
-          <button v-for="item in scopedRuns" :key="item.id" class="run-card" type="button"
+          <div v-for="item in scopedRuns" :key="item.id" class="history-entry">
+          <button class="run-card" type="button" :title="runLabel(item)"
             :class="{ selected: runId === item.id }" :aria-current="runId === item.id ? 'true' : undefined"
             @click="selectRun(item.id)">
             <span class="run-card-icon" :data-tone="tone(item.status)"><Icon name="box" :size="17"/></span>
             <span class="run-card-text"><strong :title="runProjectRevision(item) || undefined">{{ runLabel(item) }}</strong>
-              <small>{{ formatDate(item.created_at) }}</small>
+              <small>{{ item.display_name ? fixtureName(item.fixture) + ' · ' : '' }}{{ formatDate(item.created_at) }}</small>
             </span>
             <span class="run-card-badge" :data-tone="tone(item.status)">{{ statusLabel(item.status) }}</span>
           </button>
+          <button type="button" class="record-menu" :aria-label="'管理运行记录：' + runLabel(item)" title="重命名或删除" @click="manageRecord(item)">•••</button>
+          </div>
         </div>
         <p v-else class="rail-empty">{{ loading ? '正在读取运行记录…' : feedback ? '暂时无法加载记录。' : '还没有运行记录。' }}</p>
         <div class="rail-foot"><Icon name="lock" :size="16"/><div><strong>仅离线功能验收</strong><p>本地 HTML 在隔离环境测试，不加载外部资源或执行安装命令。</p></div></div>
@@ -641,21 +715,39 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
     </div>
 
     <ProjectImportDialog ref="projectImportDialog" @imported="projectImported" @revised="projectRevised"/>
-    <dialog ref="dialog" class="dialog" aria-labelledby="dialog-title">
+    <dialog ref="recordDialog" class="dialog" aria-labelledby="record-title" @cancel="savingRecord && $event.preventDefault()">
+      <form v-if="editing" @submit.prevent="saveRecord">
+        <div class="dialog-head"><h2 id="record-title">{{ confirmingDelete ? '删除运行记录？' : '管理运行记录' }}</h2></div>
+        <p class="dialog-description">{{ fixtureName(editing.fixture) }} · {{ formatDate(editing.created_at) }}</p>
+        <p v-if="confirmingDelete" class="record-warning">将永久删除「{{ runLabel(editing) }}」的结果、事件和截图。此操作无法撤销。</p>
+        <template v-else>
+          <label for="record-name">运行名称</label>
+          <input id="record-name" v-model="recordName" maxlength="60" required autocomplete="off" :disabled="savingRecord">
+          <p v-if="isActive(editing.status)" class="dialog-description">运行结束后可以删除记录。</p>
+        </template>
+        <p v-if="recordError" class="error-inline" role="alert">{{ recordError }}</p>
+        <div class="dialog-actions">
+          <button v-if="!confirmingDelete" type="button" class="button button-stop record-delete" :disabled="savingRecord || isActive(editing.status)" @click="confirmingDelete = true">删除记录</button>
+          <button type="button" class="button button-quiet" :disabled="savingRecord" @click="recordDialog?.close()">取消</button>
+          <button type="submit" class="button" :class="confirmingDelete ? 'button-stop' : 'button-main'" :disabled="savingRecord || (!confirmingDelete && !recordName.trim())">{{ confirmingDelete ? '确认删除' : '保存名称' }}</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog ref="dialog" class="dialog" aria-labelledby="dialog-title" @cancel="submitting && $event.preventDefault()">
       <form @submit.prevent="createRun">
         <div class="dialog-head">
           <div><div class="eyebrow">NEW VERIFICATION</div><h2 id="dialog-title">新建验收</h2></div>
-          <button type="button" class="button icon-button" title="关闭" aria-label="关闭" @click="dialog?.close()"><Icon name="x" :size="19"/></button>
+          <button type="button" class="button icon-button" title="关闭" aria-label="关闭" :disabled="submitting" @click="dialog?.close()"><Icon name="x" :size="19"/></button>
         </div>
         <p class="dialog-description">从内置的合成应用开始。不填写任何外部站点或真实账户。</p>
         <fieldset>
-          <legend>选择测试样例</legend>
-          <label class="option" :class="{ selected: selectedFixture === 'faulty' }">
-            <input v-model="selectedFixture" value="faulty" type="radio" name="fixture">
+          <legend>选择测试样例（可多选，每项独立运行）</legend>
+          <label class="option" :class="{ selected: selectedFixtures.includes('faulty') }">
+            <input v-model="selectedFixtures" :disabled="submitting" value="faulty" type="checkbox" name="fixture">
             <span><strong>缺陷样例</strong><small>验证平台能否识别应用中预设的功能缺陷。</small></span>
           </label>
-          <label class="option" :class="{ selected: selectedFixture === 'good' }">
-            <input v-model="selectedFixture" value="good" type="radio" name="fixture">
+          <label class="option" :class="{ selected: selectedFixtures.includes('good') }">
+            <input v-model="selectedFixtures" :disabled="submitting" value="good" type="checkbox" name="fixture">
             <span><strong>标准样例</strong><small>使用正常版本进行正向验收。</small></span>
           </label>
         </fieldset>
@@ -672,8 +764,8 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
         </fieldset>
         <p v-if="formError" class="error-inline" role="alert">{{ formError }}</p>
         <div class="dialog-actions">
-          <button type="button" class="button button-quiet" @click="dialog?.close()">返回</button>
-          <button type="submit" class="button button-main" :disabled="submitting"><Icon name="play" :size="15"/> {{ submitting ? '正在创建…' : '开始验收' }}</button>
+          <button type="button" class="button button-quiet" :disabled="submitting" @click="dialog?.close()">返回</button>
+          <button type="submit" class="button button-main" :disabled="submitting || !selectedFixtures.length"><Icon name="play" :size="15"/> {{ submitting ? '正在创建…' : selectedFixtures.length > 1 ? '开始验收（2 项）' : '开始验收' }}</button>
         </div>
       </form>
     </dialog>
