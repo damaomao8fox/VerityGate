@@ -12,6 +12,7 @@ import logging
 import mimetypes
 import os
 import re
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -650,6 +651,7 @@ def create_app(
             artifacts.mkdir(parents=True, exist_ok=True)
             store = RunStore(directory / "runs.sqlite3")
             store.initialize()
+            store.resume_history_cleanup(artifacts)
             store.recover()
             projects = ProjectStore(directory / "projects")
             projects.initialize()
@@ -811,10 +813,11 @@ def create_app(
             app.state.tasks.pop(run_id, None)
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> dict[str, Any]:
         return {
             "status": "ok", "version": __version__, "fixture_ids": FIXTURES,
             "live_configured": _live_configured(),
+            "pending_history_cleanup_count": request.app.state.store.pending_history_cleanup_count(),
         }
 
     def queue_run(
@@ -942,16 +945,25 @@ def create_app(
         return require_run(request, run_id)
 
     @app.delete("/api/runs/{run_id}/history")
-    async def delete_history(run_id: str, request: Request) -> dict[str, str]:
+    async def delete_history(run_id: str, request: Request) -> Response:
         current = require_run(request, run_id)
         if current["status"] in ACTIVE or run_id in request.app.state.tasks:
             raise HTTPException(409, "请等待运行结束后再删除。")
         try:
-            if not request.app.state.store.delete_finished(run_id, request.app.state.artifacts):
-                raise HTTPException(404, "找不到运行记录。")
-        except OSError:
-            raise HTTPException(409, "无法清理运行文件，请关闭占用文件的程序后重试。") from None
-        return {"id": run_id}
+            result = request.app.state.store.delete_finished(run_id, request.app.state.artifacts)
+        except ValueError:
+            raise HTTPException(409, "无法安全识别证据目录，未删除记录。") from None
+        except sqlite3.Error:
+            LOGGER.exception("Could not commit history deletion")
+            raise HTTPException(503, "暂时无法保存删除请求，请刷新后重试。") from None
+        if result is None:
+            raise HTTPException(404, "找不到运行记录。")
+        if result == "pending":
+            return JSONResponse({
+                "id": run_id, "cleanup_pending": True,
+                "message": "运行记录已删除，但证据文件尚未全部清理。释放文件占用并重启 VerityGate 后将重试。",
+            }, status_code=202)
+        return JSONResponse({"id": run_id, "cleanup_pending": False})
 
     @app.delete("/api/runs/{run_id}")
     async def cancel_run(run_id: str, request: Request) -> dict[str, Any]:

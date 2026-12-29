@@ -50,7 +50,10 @@ const submitting = ref(false)
 const cancelling = ref(false)
 const selectedFixtures = ref<Fixture[]>(['faulty'])
 const recordDialog = ref<HTMLDialogElement>()
-const editing = ref<Run>()
+const editingId = ref('')
+const editing = computed(() => runs.value.find(item => item.id === editingId.value))
+const cleanupNotice = ref('')
+let cleanupNoticeVersion = 0
 const recordName = ref('')
 const recordError = ref('')
 const savingRecord = ref(false)
@@ -276,13 +279,19 @@ async function selectRun(id: string, seed?: Run) {
   if (revision === token && run.value && isActive((run.value as Run).status)) watchStream(id, token)
 }
 async function load() {
+  const noticeVersion = cleanupNoticeVersion
   loading.value = true
   feedback.value = ''
   const [health, list, knownProjects] = await Promise.allSettled([
-    api<Health>('/api/health'), api<Run[]>('/api/runs'), api<ImportedProject[]>('/api/projects'),
+    api<Health & { pending_history_cleanup_count?: number }>('/api/health'), api<Run[]>('/api/runs'), api<ImportedProject[]>('/api/projects'),
   ])
   connected.value = health.status === 'fulfilled'
-  if (health.status === 'fulfilled') liveConfigured.value = health.value.live_configured
+  if (health.status === 'fulfilled') {
+    liveConfigured.value = health.value.live_configured
+    const count = health.value.pending_history_cleanup_count
+    if (noticeVersion === cleanupNoticeVersion && typeof count === 'number')
+      cleanupNotice.value = count > 0 ? `有 ${count} 条已删除记录的证据尚未清理完。请释放文件占用并重启 VerityGate；若提示仍在，请查看服务日志。` : ''
+  }
   if (knownProjects.status === 'fulfilled') {
     projects.value = knownProjects.value
     projectError.value = ''
@@ -409,7 +418,7 @@ async function createRun() {
 }
 
 function manageRecord(item: Run) {
-  editing.value = item
+  editingId.value = item.id
   recordName.value = runLabel(item)
   recordError.value = ''
   confirmingDelete.value = false
@@ -423,7 +432,11 @@ async function saveRecord() {
   recordError.value = ''
   try {
     if (confirmingDelete.value) {
-      await api(base(item.id) + '/history', { method: 'DELETE' })
+      const result = await api<{ cleanup_pending?: boolean; message?: string }>(base(item.id) + '/history', { method: 'DELETE' })
+      if (result.cleanup_pending) {
+        ++cleanupNoticeVersion
+        cleanupNotice.value = result.message || '运行记录已删除，部分证据文件尚待清理。'
+      }
       runs.value = runs.value.filter(r => r.id !== item.id)
       if (runId.value === item.id) await selectRun(scopedRuns.value[0]?.id ?? '')
       else comparing.value = false
@@ -536,6 +549,7 @@ onUnmounted(() => { window.clearInterval(historyTimer); ++revision; ++historyReq
       </aside>
 
       <main class="workbench" aria-label="交付验收详情">
+        <div v-if="cleanupNotice" class="banner" role="status"><Icon name="alert" :size="18"/><span>{{ cleanupNotice }}</span><button type="button" class="button button-quiet" @click="load">刷新状态</button></div>
         <div v-if="feedback" class="banner" role="alert"><Icon name="alert" :size="18"/><span>{{ feedback }}</span><button type="button" class="button button-quiet" @click="load">刷新</button></div>
         <section v-if="activeProject" class="surface revision-panel" aria-labelledby="revision-title">
           <div class="surface-head">
