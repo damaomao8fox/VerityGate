@@ -155,7 +155,7 @@ onUnmounted(() => pending?.abort())
       <div class="surface-title"><Icon name="layers" :size="17"/><h2>运行对比</h2></div>
       <template v-if="comparison">
         <span class="badge comparison-overall" :data-tone="summaryTone" role="status"><i></i>{{ verdictLabel[comparison.status] || comparison.status }}</span>
-        <a class="button button-quiet compare-export" :href="comparisonHref(comparison.current_id, comparison.baseline_id, 'md')" download="ShipReady-comparison.md">
+        <a class="button button-quiet compare-export" :href="comparisonHref(comparison.current_id, comparison.baseline_id, 'md')" download="VerityGate-comparison.md">
           <Icon name="download" :size="13"/> 比较报告
         </a>
       </template>

@@ -4,15 +4,15 @@ import os, json, tempfile, unittest, hashlib
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
-from shipready.api import create_app
+from veritygate.api import create_app
 from qa.runtime.harness import (running_service,MODELS_OFF,req,service_meta,fixture_files,rule,case,run,
   assert_evidence,step,text,race_steps,normal_steps,privacy_steps,TRACE_POLICY)
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_RUNTIME_QA")=="1","Explicit independent runtime QA")
+@unittest.skipUnless(os.environ.get("VERITYGATE_RUNTIME_QA")=="1","Explicit independent runtime QA")
 class RuntimeUpgradeQA(unittest.TestCase):
     def setUp(self):
-        self.tmp=None if os.environ.get("SHIPREADY_KEEP_RUNTIME_QA")=="1" else tempfile.TemporaryDirectory(prefix="shipready-independent-runtime-")
-        self.root=Path(self.tmp.name if self.tmp else tempfile.mkdtemp(prefix="shipready-independent-runtime-evidence-"))
+        self.tmp=None if os.environ.get("VERITYGATE_KEEP_RUNTIME_QA")=="1" else tempfile.TemporaryDirectory(prefix="veritygate-independent-runtime-")
+        self.root=Path(self.tmp.name if self.tmp else tempfile.mkdtemp(prefix="veritygate-independent-runtime-evidence-"))
         self.env=patch.dict(os.environ,MODELS_OFF)
         self.env.start()
         self.client=TestClient(create_app(data_dir=self.root/"runner-data"),base_url="http://127.0.0.1",client=("127.0.0.1",40021))
@@ -24,7 +24,7 @@ class RuntimeUpgradeQA(unittest.TestCase):
         self.addCleanup(lambda: print("QA isolated evidence root:",self.root))
     def test_self_acceptance_separate_service(self):
         with running_service("self",self.root/"target") as host:
-            p=req(self.c,"POST","/projects/import",{"name":"ShipReady self-acceptance synthetic",
+            p=req(self.c,"POST","/projects/import",{"name":"VerityGate self-acceptance synthetic",
                   "mode":"service","service":service_meta(host)},201)
             self.assertEqual(p["source_binding"],"unverified")
             pid,rev=p["project_id"],p["revision"]
@@ -172,7 +172,7 @@ class RuntimeUpgradeQA(unittest.TestCase):
         base="/analysis/agent"
         auth=f"/projects/{pid}/analysis-authorization"
         body={"project_id":pid,"revision":rev,"run_id":rid,"task":"T5","cloud_consent":True}
-        with patch.dict(os.environ,{"SHIPREADY_SOL_AGENT_ENABLED":"1"}):
+        with patch.dict(os.environ,{"VERITYGATE_SOL_AGENT_ENABLED":"1"}):
             req(self.c,"PUT",auth,{"authorized":True})
             off=req(self.c,"POST",base+"/preview",body)
             self.assertEqual(off["trace_status"],"not_requested",off)

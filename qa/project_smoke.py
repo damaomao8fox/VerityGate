@@ -36,7 +36,7 @@ TRUTH = {
 
 
 def qa_html(faulty: bool) -> str:
-    """Plain deterministic fixture; disjoint from ShipReady’s bundled samples."""
+    """Plain deterministic fixture; disjoint from VerityGate’s bundled samples."""
     width = 'min-width:670px;' if faulty else ''
     inventory = '5 pieces' if faulty else '17 pieces'
     dispatch = 'Ready' if faulty else 'Dispatched'
@@ -220,7 +220,7 @@ def qualify_workbench(client: Client, port: int, output: Path) -> dict:
     name = 'QA UI Supply Desk'
     errors: list[str] = []
     with sync_playwright() as pw:
-        executable = os.environ.get('SHIPREADY_CHROMIUM_EXECUTABLE')
+        executable = os.environ.get('VERITYGATE_CHROMIUM_EXECUTABLE')
         options = {'executable_path': executable} if executable else {}
         with pw.chromium.launch(headless=True, **options).new_context(
             viewport={'width': 1440, 'height': 900}, service_workers='block',

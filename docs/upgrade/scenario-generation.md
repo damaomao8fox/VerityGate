@@ -1,4 +1,4 @@
-# ShipReady 确定性场景草拟（首轮）
+# VerityGate 确定性场景草拟（首轮）
 
 对当前不可变项目版本做本地、确定性场景预览。输入包括静态 ProjectProfile、已批准的需求与 API 目录，以及用户明确选择的可核验证据运行。预览不访问待测站点、不触发测试、不调用模型、不批准或修改需求。静态结构、OpenAPI 方法路径、未知响应和历史实测值均不是独立预期。
 
@@ -13,7 +13,7 @@
 
 ```json
 {
-  "schema": "shipready.scenario-oracle/v1",
+  "schema": "veritygate.scenario-oracle/v1",
   "plans": [
     {
       "name": "数量校验",

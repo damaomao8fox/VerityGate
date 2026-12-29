@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trusted operator handoff for ShipReady SOL Agent jobs.
+"""Trusted operator handoff for VerityGate SOL Agent jobs.
 
 No model/API key or private tool is accessed by this script. Only local
 loopback HTTP. The operator separately runs the approved worker and returns
@@ -247,7 +247,7 @@ def main():
             if args.directory:
                 args.directory.mkdir(mode=0o700,parents=False,exist_ok=False)
                 directory=args.directory
-            else:directory=Path(tempfile.mkdtemp(prefix="shipready-agent-"))
+            else:directory=Path(tempfile.mkdtemp(prefix="veritygate-agent-"))
             with _client(base_url) as client:
                 result=prepare_work_order(client,base_url,req,directory)
             print(json.dumps({**result,"private_directory":str(directory.resolve())},ensure_ascii=False))

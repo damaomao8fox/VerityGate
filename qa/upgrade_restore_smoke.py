@@ -1,6 +1,6 @@
 """Qualify v0.4 data upgrade and restore using disposable loopback services.
 
-From a clone with the v0.4.0 tag and ShipReady's dependencies installed:
+From a clone with the v0.4.0 tag and VerityGate's dependencies installed:
 
     python -m qa.upgrade_restore_smoke --chromium /absolute/path/to/chromium
 
@@ -72,11 +72,11 @@ def service(code: Path, data: Path, version: str, log: Path, chromium: Path | No
     env = {name: val for name, val in os.environ.items() if name in ENVIRONMENT}
     env.update({
         "PYTHONDONTWRITEBYTECODE": "1",
-        "SHIPREADY_DATA_DIR": str(data),
-        "SHIPREADY_LIVE_ENABLED": "0",
+        "VERITYGATE_DATA_DIR": str(data),
+        "VERITYGATE_LIVE_ENABLED": "0",
     })
     if chromium:
-        env["SHIPREADY_CHROMIUM_EXECUTABLE"] = str(chromium)
+        env["VERITYGATE_CHROMIUM_EXECUTABLE"] = str(chromium)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -85,7 +85,7 @@ def service(code: Path, data: Path, version: str, log: Path, chromium: Path | No
         handle = log.open("xb")
         try:
             process = subprocess.Popen(
-                [sys.executable, "-m", "uvicorn", "shipready.api:app", "--fd", str(fd), "--no-access-log"],
+                [sys.executable, "-m", "uvicorn", "veritygate.api:app", "--fd", str(fd), "--no-access-log"],
                 cwd=code, env=env, pass_fds=(fd,), stdout=handle, stderr=subprocess.STDOUT,
             )
         finally:
@@ -96,7 +96,7 @@ def service(code: Path, data: Path, version: str, log: Path, chromium: Path | No
         client = Client(port, 3)
         deadline = monotonic() + 18
         while monotonic() < deadline:
-            require(process.poll() is None, f"ShipReady {version} stopped before it was ready.")
+            require(process.poll() is None, f"VerityGate {version} stopped before it was ready.")
             try:
                 health(client, version)
             except (OSError, HTTPException):
@@ -104,7 +104,7 @@ def service(code: Path, data: Path, version: str, log: Path, chromium: Path | No
             else:
                 break
         else:
-            raise CheckFailure(f"ShipReady {version} did not become ready.")
+            raise CheckFailure(f"VerityGate {version} did not become ready.")
         yield Client(port, 10)
         failure = False
     finally:
@@ -121,7 +121,7 @@ def service(code: Path, data: Path, version: str, log: Path, chromium: Path | No
             if excerpt:
                 print(f"Service {version} log:\n{excerpt}", file=sys.stderr)
         else:
-            require(stopped_cleanly, f"ShipReady {version} did not shut down cleanly; backup/restore cannot be qualified.")
+            require(stopped_cleanly, f"VerityGate {version} did not shut down cleanly; backup/restore cannot be qualified.")
 
 
 def tree_inventory(root: Path) -> dict[str, str]:
@@ -174,7 +174,7 @@ def existing_comparison(client: Client, baseline: str, current: str) -> dict[str
 
 
 def qualify(chromium: Path | None, candidate_version: str) -> dict:
-    with TemporaryDirectory(prefix="shipready-upgrade-") as scratch:
+    with TemporaryDirectory(prefix="veritygate-upgrade-") as scratch:
         root = Path(scratch)
         release, commit = extract_release(root)
         data, backup, restored = (root / name for name in ("working-data", "stopped-backup", "restored-data"))
@@ -256,7 +256,7 @@ def main() -> int:
     try:
         require(os.name == "posix", "automatic stopped-process copy requires POSIX; use the documented manual procedure elsewhere")
         chromium = args.chromium if args.chromium is not None else (
-            Path(os.environ["SHIPREADY_CHROMIUM_EXECUTABLE"]) if "SHIPREADY_CHROMIUM_EXECUTABLE" in os.environ else None
+            Path(os.environ["VERITYGATE_CHROMIUM_EXECUTABLE"]) if "VERITYGATE_CHROMIUM_EXECUTABLE" in os.environ else None
         )
         if chromium is not None:
             require(chromium.is_absolute() and chromium.is_file(), "Chromium must be an existing absolute file")

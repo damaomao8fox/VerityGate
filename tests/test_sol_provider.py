@@ -5,11 +5,11 @@ import json
 import unittest
 from unittest.mock import patch
 
-from shipready import sol
-from shipready import local_analysis as la
+from veritygate import sol
+from veritygate import local_analysis as la
 import test_v2_local_analysis as base
 
-CONFIG = {"SHIPREADY_ENABLE_SOL":"1", "SHIPREADY_CODEX_EXE":sys.executable}
+CONFIG = {"VERITYGATE_ENABLE_SOL":"1", "VERITYGATE_CODEX_EXE":sys.executable}
 
 
 class CloudRoute(unittest.TestCase):
@@ -34,7 +34,7 @@ class CloudRoute(unittest.TestCase):
             self.assertEqual(self.client.post(url,json=req).status_code,403)
             req["cloud_consent"] = True
             self.assertEqual(self.client.post(url,json=dict(req,requirements="其他内容")).status_code,409)
-            with patch.dict(os.environ, {"SHIPREADY_ENABLE_SOL":"0"}):
+            with patch.dict(os.environ, {"VERITYGATE_ENABLE_SOL":"0"}):
                 self.assertEqual(self.client.post(url,json=req).status_code,403)
             cli.assert_not_called()
             job = self.wait_job(self.client.post(url,json=req).json()["job_id"])

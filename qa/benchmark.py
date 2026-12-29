@@ -1,4 +1,4 @@
-"""Run an independent functional qualification against a local ShipReady process.
+"""Run an independent functional qualification against a local VerityGate process.
 
 This intentionally has no application imports. Its expected results come only
 from the checked-in QA truth table, not from the implementation under test.

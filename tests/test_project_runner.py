@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from shipready.project_runner import project_evidence_names, run_registered_project
+from veritygate.project_runner import project_evidence_names, run_registered_project
 
 _HTML = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -60,7 +60,7 @@ def _snapshot(html=_HTML, checks=_CHECKS):
 class ProjectRunnerTests(unittest.IsolatedAsyncioTestCase):
     def _require_browser(self, cases):
         if cases and all(row["status"] == "BLOCKED" and "Chromium" in row["actual"] for row in cases):
-            if os.environ.get("SHIPREADY_REQUIRE_BROWSER") == "1":
+            if os.environ.get("VERITYGATE_REQUIRE_BROWSER") == "1":
                 self.fail(cases[0]["actual"])
             self.skipTest("A sandboxed Chromium installation is required")
 
@@ -124,7 +124,7 @@ class ProjectRunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_sandboxed_browser_is_blocked(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            with patch.dict(os.environ, {"SHIPREADY_CHROMIUM_EXECUTABLE": str(path / "missing")}):
+            with patch.dict(os.environ, {"VERITYGATE_CHROMIUM_EXECUTABLE": str(path / "missing")}):
                 cases = await run_registered_project(_snapshot(), path / "evidence")
             self.assertEqual({item["status"] for item in cases}, {"BLOCKED"})
             self.assertTrue(all(not item["evidence"] for item in cases))

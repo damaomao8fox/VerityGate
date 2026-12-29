@@ -21,14 +21,14 @@ Earlier 3-item independent suite was 3/3 PASS, 30.28s; 4-item run includes
 the stronger final inventory/trace boundaries. No model calls in any round.
 
 ```bash
-SHIPREADY_BACKEND_RUNTIME_QA=1 SHIPREADY_REQUIRE_BROWSER=1 \
-SHIPREADY_LIVE_ENABLED=0 \
-SHIPREADY_CHROMIUM_EXECUTABLE=/path/to/sandboxed/chromium \
+VERITYGATE_BACKEND_RUNTIME_QA=1 VERITYGATE_REQUIRE_BROWSER=1 \
+VERITYGATE_LIVE_ENABLED=0 \
+VERITYGATE_CHROMIUM_EXECUTABLE=/path/to/sandboxed/chromium \
 python -B -m pytest -q -s -p no:cacheprovider tests/test_backend_runtime_upgrade.py
 ```
 
 Optional private evidence is retained only via explicit
-`SHIPREADY_BACKEND_QA_PRIVATE_ROOT`, which must be outside the tracked source
+`VERITYGATE_BACKEND_QA_PRIVATE_ROOT`, which must be outside the tracked source
 tree; each run creates a fresh private directory. The actual evidence bundles
 are held outside the source and not published. Run the legacy compatibility
 utility with explicit `--previous-source` pointing at the previous trusted
@@ -99,7 +99,7 @@ or report. No outside service was accessed.
   unrequested endpoint=1 (NOT_TESTED). B's independent functional result is
   still FAIL; HTTP success is not a business PASS. A case explicitly expecting
   HTTP503 can pass its independent functional check while inventory marks HTTP error.
-- The actual separate ShipReady service's OpenAPI was retrieved from its
+- The actual separate VerityGate service's OpenAPI was retrieved from its
   expressly registered loopback URL. A clearly bounded selected subset of
   three **actual** GET definitions was imported; draft denominator 0, after
   human approval denominator 3. Only v2 health was actually executed, resulting

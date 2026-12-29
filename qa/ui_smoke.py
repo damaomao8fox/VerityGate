@@ -24,7 +24,7 @@ def main() -> int:
     errors: list[str] = []
     results: dict[str, dict] = {}
     with sync_playwright() as p:
-        binary = os.environ.get('SHIPREADY_CHROMIUM_EXECUTABLE')
+        binary = os.environ.get('VERITYGATE_CHROMIUM_EXECUTABLE')
         browser = p.chromium.launch(headless=True, **({'executable_path': binary} if binary else {}))
         with browser.new_context(viewport={'width': 1440, 'height': 900}, service_workers='block') as context:
             def loopback_only(route):
@@ -78,7 +78,7 @@ def main() -> int:
                 with page.expect_popup() as opened:
                     page.get_by_role('link', name='HTML 报告').click()
                 report = opened.value
-                expect(report.get_by_role('heading', name='ShipReady verification report')).to_be_visible()
+                expect(report.get_by_role('heading', name='VerityGate verification report')).to_be_visible()
                 expect(report.get_by_text(f'Run: {run_id}', exact=False)).to_be_visible()
                 report.close()
                 with page.expect_download() as downloaded:

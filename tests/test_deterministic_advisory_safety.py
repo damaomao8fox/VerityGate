@@ -16,15 +16,15 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi.testclient import TestClient
 
-from shipready import local_analysis as la, v2_analysis as api
-from shipready.model_gateway import GatewayError
+from veritygate import local_analysis as la, v2_analysis as api
+from veritygate.model_gateway import GatewayError
 
 # The approved model adapter is reached only with a MockTransport; invalid
 # loopback port also prevents an accidental real Ollama invocation.
-ENV = {"SHIPREADY_LIVE_ENABLED": "1", "SHIPREADY_API_BASE_URL": "http://127.0.0.1:1/v1",
-       "SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP": "1", "SHIPREADY_MODEL": la.MODEL,
-       "SHIPREADY_API_KEY": "synthetic-test-key", "SHIPREADY_MODEL_MAX_TOKENS": "896",
-       "SHIPREADY_MODEL_TIMEOUT_S": "2", "SHIPREADY_MODEL_TOKEN_FIELD": "max_tokens"}
+ENV = {"VERITYGATE_LIVE_ENABLED": "1", "VERITYGATE_API_BASE_URL": "http://127.0.0.1:1/v1",
+       "VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP": "1", "VERITYGATE_MODEL": la.MODEL,
+       "VERITYGATE_API_KEY": "synthetic-test-key", "VERITYGATE_MODEL_MAX_TOKENS": "896",
+       "VERITYGATE_MODEL_TIMEOUT_S": "2", "VERITYGATE_MODEL_TOKEN_FIELD": "max_tokens"}
 
 def observed(a, expected, actual, evidence, step=None):
     return {"assertion_id": a, "step_id": step or "s1", "kind": "money_cents",
@@ -112,8 +112,8 @@ class DeterministicSafety(unittest.TestCase):
         req = api.AnalysisRequest(project_id="p", revision="r", run_id="run", task="T5")
         case_rows = [{"case_id":"c", "case_version":1, "rule_digest":"rule", "title":"合成用例"}]
         with patch.object(api, "_project", return_value={"content_digest":"digest"}), \
-             patch("shipready.v2_runs.get_run", return_value={"project_id":"p","revision":"r"}), \
-             patch("shipready.v2_source.get_impact", return_value=impact), \
+             patch("veritygate.v2_runs.get_run", return_value={"project_id":"p","revision":"r"}), \
+             patch("veritygate.v2_source.get_impact", return_value=impact), \
              patch.object(api, "_case_rows", return_value=case_rows), \
              patch.object(la, "fits", side_effect=fits), \
              patch.object(la.LocalSettings, "configured", side_effect=GatewayError("fixture")):
@@ -169,7 +169,7 @@ class DeterministicSafety(unittest.TestCase):
             self.assertEqual(out["expand_regression"], choice)
 
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_D_REAL_BROWSER")=="1", "Explicit isolated real Chromium only")
+@unittest.skipUnless(os.environ.get("VERITYGATE_D_REAL_BROWSER")=="1", "Explicit isolated real Chromium only")
 class RealAdvisorySafety(unittest.TestCase):
     @staticmethod
     def request(c, method, path, body=None, status=200):
@@ -200,7 +200,7 @@ class RealAdvisorySafety(unittest.TestCase):
         return record
 
     def test_real_static_failure_overrides_wrong_model_fact_without_changing_hypothesis(self):
-        from shipready.api import create_app
+        from veritygate.api import create_app
         from qa.upgrade.scenarios import files
         real=la.request_local
         received=[]
@@ -218,8 +218,8 @@ class RealAdvisorySafety(unittest.TestCase):
                                                         "finish_reason":"stop"}]})
         async def transport(settings,task,data,**kwargs):
             return await real(settings,task,data,transport=httpx.MockTransport(handler),**kwargs)
-        with tempfile.TemporaryDirectory(prefix="shipready-D-verified-") as temp, \
-             patch.dict(os.environ,{**ENV,"SHIPREADY_DATA_DIR":temp,"SHIPREADY_REQUIRE_BROWSER":"1"}), \
+        with tempfile.TemporaryDirectory(prefix="veritygate-D-verified-") as temp, \
+             patch.dict(os.environ,{**ENV,"VERITYGATE_DATA_DIR":temp,"VERITYGATE_REQUIRE_BROWSER":"1"}), \
              TestClient(create_app(data_dir=Path(temp))) as c, \
              patch.object(la,"request_local",side_effect=transport):
             rows=[{"path":path,"content_base64":base64.b64encode(body).decode()} for path,body in files("B").items()]
@@ -245,7 +245,7 @@ class RealAdvisorySafety(unittest.TestCase):
             self.assertEqual(self.request(c,"GET","/runs/"+run["run_id"])["functional_status"],"FAIL")
 
     def test_real_unverified_combined_has_program_facts_and_no_patch_or_model_call(self):
-        from shipready.api import create_app
+        from veritygate.api import create_app
         class Page(BaseHTTPRequestHandler):
             def do_GET(inner):
                 body=b'<!doctype html><main data-testid="amount">$9.99</main>'
@@ -256,10 +256,10 @@ class RealAdvisorySafety(unittest.TestCase):
         worker=Thread(target=server.serve_forever,daemon=True);worker.start()
         self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
         # Model disabled proves program-only analysis does not rely on config.
-        env={**ENV,"SHIPREADY_LIVE_ENABLED":"0"}
+        env={**ENV,"VERITYGATE_LIVE_ENABLED":"0"}
         model_used=AsyncMock(side_effect=AssertionError("No model allowed for unverified binding"))
-        with tempfile.TemporaryDirectory(prefix="shipready-D-unverified-") as temp, \
-             patch.dict(os.environ,{**env,"SHIPREADY_DATA_DIR":temp,"SHIPREADY_REQUIRE_BROWSER":"1"}), \
+        with tempfile.TemporaryDirectory(prefix="veritygate-D-unverified-") as temp, \
+             patch.dict(os.environ,{**env,"VERITYGATE_DATA_DIR":temp,"VERITYGATE_REQUIRE_BROWSER":"1"}), \
              TestClient(create_app(data_dir=Path(temp))) as c, \
              patch.object(la,"request_local",model_used):
             source={"path":"src/math.js","content":"export function total(rows){return rows.reduce((s,r)=>s+r.p,0) }"}

@@ -5,7 +5,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from shipready.db import RunStore
+from veritygate.db import RunStore
 
 V1 = """
 PRAGMA user_version=1;

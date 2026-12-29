@@ -6,10 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from shipready.api import _normalize
-from shipready.comparison import compare_runs
-from shipready.comparison_notes import comparison_markdown
-from shipready.project_flow import _rule_digest
+from veritygate.api import _normalize
+from veritygate.comparison import compare_runs
+from veritygate.comparison_notes import comparison_markdown
+from veritygate.project_flow import _rule_digest
 
 
 _PROJECT = "a" * 32

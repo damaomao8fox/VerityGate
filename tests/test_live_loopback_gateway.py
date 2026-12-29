@@ -15,9 +15,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
+from veritygate.api import create_app
 
-_SYNTHETIC_CREDENTIAL = "shipready-loopback-fixture-credential"
+_SYNTHETIC_CREDENTIAL = "veritygate-loopback-fixture-credential"
 _EXPECTED_ISSUE = {"case_id": "save_after_reload", "priority": "HIGH", "category": "PERSISTENCE"}
 
 
@@ -54,7 +54,7 @@ class LoopbackGatewayTests(unittest.TestCase):
         try:
             provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
         except OSError as exc:
-            if os.environ.get("SHIPREADY_REQUIRE_LOOPBACK") == "1":
+            if os.environ.get("VERITYGATE_REQUIRE_LOOPBACK") == "1":
                 self.fail(f"Loopback evidence requires a local test socket: {exc}")
             self.skipTest("Loopback fixture HTTP needs a local test socket")
         serve = threading.Thread(target=provider.serve_forever, daemon=True)
@@ -65,16 +65,16 @@ class LoopbackGatewayTests(unittest.TestCase):
 
         base = f"http://127.0.0.1:{provider.server_port}/v1"
         env = {
-            "SHIPREADY_LIVE_ENABLED": "0",
-            "SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP": "1",
-            "SHIPREADY_API_BASE_URL": base,
-            "SHIPREADY_MODEL": "synthetic-loopback-model",
-            "SHIPREADY_API_KEY": _SYNTHETIC_CREDENTIAL,
-            "SHIPREADY_MODEL_TOKEN_FIELD": "max_tokens",
-            "SHIPREADY_MODEL_MAX_TOKENS": "320",
-            "SHIPREADY_MODEL_TIMEOUT_S": "4",
-            "SHIPREADY_MODEL_MAX_RETRIES": "0",
-            "SHIPREADY_MODEL_CALL_BUDGET": "1",
+            "VERITYGATE_LIVE_ENABLED": "0",
+            "VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP": "1",
+            "VERITYGATE_API_BASE_URL": base,
+            "VERITYGATE_MODEL": "synthetic-loopback-model",
+            "VERITYGATE_API_KEY": _SYNTHETIC_CREDENTIAL,
+            "VERITYGATE_MODEL_TOKEN_FIELD": "max_tokens",
+            "VERITYGATE_MODEL_MAX_TOKENS": "320",
+            "VERITYGATE_MODEL_TIMEOUT_S": "4",
+            "VERITYGATE_MODEL_MAX_RETRIES": "0",
+            "VERITYGATE_MODEL_CALL_BUDGET": "1",
         }
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, env), TestClient(
             create_app(data_dir=Path(temp)), base_url="http://127.0.0.1"
@@ -97,13 +97,13 @@ class LoopbackGatewayTests(unittest.TestCase):
             self.assertEqual(blocked_response.json()["status"], "BLOCKED")
             self.assertEqual(requests, [])
 
-            os.environ["SHIPREADY_LIVE_ENABLED"] = "1"
+            os.environ["VERITYGATE_LIVE_ENABLED"] = "1"
             self.assertTrue(api.get("/api/health").json()["live_configured"])
             _, mock_response = run("faulty", "mock")
             self.assertEqual(requests, [])
             mock_result = mock_response.json()
             if mock_result["status"] == "BLOCKED":
-                if os.environ.get("SHIPREADY_REQUIRE_BROWSER") == "1":
+                if os.environ.get("VERITYGATE_REQUIRE_BROWSER") == "1":
                     self.fail(f"Release QA requires Chromium: {mock_result['cases'][:1]}")
                 self.skipTest("Install Chromium to run end-to-end loopback QA")
             self.assertEqual(mock_result["status"], "FAIL")

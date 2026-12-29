@@ -1,4 +1,4 @@
-"""Qualify the real ShipReady launcher on a disposable machine/CI job.
+"""Qualify the real VerityGate launcher on a disposable machine/CI job.
 
 Runs only known, QA-owned synthetic browser fixtures. Port 7860 must be
 unused. No existing app, .env, Git credentials or project data is copied.
@@ -28,7 +28,7 @@ from zipfile import ZipFile
 from qa.benchmark import CheckFailure, Client, check_fixture, load_truth, require
 from qa.regression_smoke import write_json
 from qa.revision_smoke import FORWARD, compare, payload, project_path, register, run_project, snapshot
-from shipready import __version__
+from veritygate import __version__
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -37,12 +37,12 @@ PORT = 7860
 LOCAL_DATA_NAME = '本机 Store'
 SOURCE_FILES = (
     '.dockerignore', '.env.example', '.gitattributes', '.gitignore', 'Dockerfile', 'compose.yaml',
-    'requirements.lock', 'requirements.txt', 'Start-ShipReady.cmd', 'start.sh',
+    'requirements.lock', 'requirements.txt', 'Start-VerityGate.cmd', 'start.sh',
 )
-SOURCE_DIRS = ('shipready', 'frontend', 'examples', 'scripts', 'docker')
+SOURCE_DIRS = ('veritygate', 'frontend', 'examples', 'scripts', 'docker')
 NEVER_COPY = shutil.ignore_patterns(
     '.env*', '.git', '.venv', 'node_modules', 'dist', '__pycache__', '.pytest_cache',
-    '.mypy_cache', '.shipready_deps', 'var', '*.sqlite*', '*.log',
+    '.mypy_cache', '.veritygate_deps', 'var', '*.sqlite*', '*.log',
 )
 ENV_ALLOW = {
     'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'COMSPEC', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA',
@@ -50,13 +50,13 @@ ENV_ALLOW = {
     'TEMP', 'TMP', 'TMPDIR', 'HOME', 'LANG', 'LANGUAGE', 'LC_ALL', 'TERM', 'TZ', 'CI',
     'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
     'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS', 'PIP_CERT', 'PLAYWRIGHT_BROWSERS_PATH',
-    'SHIPREADY_CHROMIUM_EXECUTABLE', 'PIP_CACHE_DIR', 'NPM_CONFIG_CACHE',
+    'VERITYGATE_CHROMIUM_EXECUTABLE', 'PIP_CACHE_DIR', 'NPM_CONFIG_CACHE',
 }
 DOCKER_SANDBOX_PROBE = """\
 import asyncio
 import sys
 from playwright.async_api import async_playwright
-from shipready.project_runner import _open_sandboxed_browser
+from veritygate.project_runner import _open_sandboxed_browser
 
 async def probe():
     async with asyncio.timeout(24):
@@ -70,10 +70,10 @@ async def probe():
 try:
     asyncio.run(probe())
 except Exception as exc:
-    print(f"ShipReady sandbox probe FAILED: {type(exc).__name__}", file=sys.stderr, flush=True)
+    print(f"VerityGate sandbox probe FAILED: {type(exc).__name__}", file=sys.stderr, flush=True)
     raise
 else:
-    print("ShipReady sandbox probe PASSED", flush=True)
+    print("VerityGate sandbox probe PASSED", flush=True)
 """
 
 
@@ -82,7 +82,7 @@ def stage_source(destination: Path, *, git_archive: bool) -> str | None:
     if git_archive:
         revision = subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], cwd=REPO, text=True).strip()
         require(re.fullmatch(r'[a-f0-9]{40,64}', revision) is not None, 'unable to identify the exact archive commit')
-        archive = destination.parent / 'shipready-release-source.zip'
+        archive = destination.parent / 'veritygate-release-source.zip'
         subprocess.run(['git', 'archive', '--format=zip', '-o', str(archive), revision], cwd=REPO,
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=90, check=True)
         # The only archive accepted here is from the trusted local checkout.
@@ -110,7 +110,7 @@ def launch_env(base: Path, mode: str) -> dict[str, str]:
     if mode == 'linux':
         env['PYTHON'] = sys.executable
     if mode == 'windows':
-        env['SHIPREADY_NO_PAUSE'] = '1'
+        env['VERITYGATE_NO_PAUSE'] = '1'
     env['PYTHONUNBUFFERED'] = '1'
     # Do not import global provider settings, credentials, test data directories
     # or port overrides. The staged .env below is the only app configuration.
@@ -141,13 +141,13 @@ class Launcher:
         self.env = launch_env(work, mode)
         self.proc: subprocess.Popen | None = None
         self.log_files: list[Path] = []
-        self.compose = ['docker', 'compose', '--project-name', 'shipreadyqa' + uuid4().hex[:12]]
+        self.compose = ['docker', 'compose', '--project-name', 'veritygateqa' + uuid4().hex[:12]]
         self.compose_started = False
-        config = ['SHIPREADY_LIVE_ENABLED=0']
+        config = ['VERITYGATE_LIVE_ENABLED=0']
         if mode == 'docker':
-            config.append('SHIPREADY_HOST_PORT=7860')
+            config.append('VERITYGATE_HOST_PORT=7860')
         else:
-            config.append(f'SHIPREADY_DATA_DIR="{LOCAL_DATA_NAME}"')
+            config.append(f'VERITYGATE_DATA_DIR="{LOCAL_DATA_NAME}"')
         (source / '.env').write_text('\n'.join(config) + '\n', encoding='utf-8')
 
     def log_path(self, name: str) -> Path:
@@ -171,7 +171,7 @@ class Launcher:
             self.compose_command(args, phase, self.timeout)
             return
         if self.mode == 'windows':
-            command = [self.env.get('COMSPEC', 'cmd.exe'), '/D', '/C', 'call', str(self.source / 'Start-ShipReady.cmd')]
+            command = [self.env.get('COMSPEC', 'cmd.exe'), '/D', '/C', 'call', str(self.source / 'Start-VerityGate.cmd')]
             flags = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
         else:
             command = ['bash', str(self.source / 'start.sh')]
@@ -201,17 +201,17 @@ class Launcher:
             return
         raw = (self.log_dir / 'restart-launch.log').read_text(encoding='utf-8', errors='replace')
         require('Python dependencies ready (cached).' in raw and 'Workbench build ready (cached).' in raw
-                and ('Chromium ready (cached).' in raw or bool(self.env.get('SHIPREADY_CHROMIUM_EXECUTABLE'))),
+                and ('Chromium ready (cached).' in raw or bool(self.env.get('VERITYGATE_CHROMIUM_EXECUTABLE'))),
                 'source launcher restart did not confirm Python, Chromium and frontend cache reuse')
 
     def probe_data_ownership(self) -> str:
-        tail = ['-m', 'uvicorn', 'shipready.api:app', '--host', ADDRESS, '--port', '0']
+        tail = ['-m', 'uvicorn', 'veritygate.api:app', '--host', ADDRESS, '--port', '0']
         if self.mode == 'docker':
             self.compose_command(
-                ['exec', '-T', 'shipready', 'python', '-c', 'import os; assert os.geteuid() == 10001; print(os.geteuid())'],
+                ['exec', '-T', 'veritygate', 'python', '-c', 'import os; assert os.geteuid() == 10001; print(os.geteuid())'],
                 'container-runtime-user', 20,
             )
-            blocked = self.compose_command(['exec', '-T', 'shipready', 'python'] + tail, 'data-ownership', 20, check=False)
+            blocked = self.compose_command(['exec', '-T', 'veritygate', 'python'] + tail, 'data-ownership', 20, check=False)
         else:
             py = self.source / ('.venv/Scripts/python.exe' if self.mode == 'windows' else '.venv/bin/python')
             with self.log_path('data-ownership').open('wb') as stream:
@@ -219,7 +219,7 @@ class Launcher:
                                          stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
                                          timeout=20, check=False)
         log = (self.log_dir / 'data-ownership.log').read_text(encoding='utf-8', errors='replace')
-        require(blocked.returncode != 0 and 'ShipReady data directory is already in use.' in log,
+        require(blocked.returncode != 0 and 'VerityGate data directory is already in use.' in log,
                 'second backend against the same storage was not refused by the data lock')
         return 'second backend against the same store refused'
 
@@ -228,7 +228,7 @@ class Launcher:
             if not self.compose_started:
                 return
             try:
-                self.compose_command(['logs', '--no-color', '--tail', '120', 'shipready'], phase + '-server', 30, check=False)
+                self.compose_command(['logs', '--no-color', '--tail', '120', 'veritygate'], phase + '-server', 30, check=False)
             finally:
                 args = ['down', '--remove-orphans']
                 if cleanup:
@@ -280,7 +280,7 @@ class AssetLinks(HTMLParser):
 
 def deployed_frontend(client: Client) -> list[str]:
     mime, page = client.request('/')
-    require(mime == 'text/html' and b'ShipReady' in page, 'built workbench shell not served')
+    require(mime == 'text/html' and b'VerityGate' in page, 'built workbench shell not served')
     parser = AssetLinks()
     parser.feed(page.decode('utf-8'))
     require(set(parser.entrypoints) == {'script', 'style'}, 'built workbench has no client assets')
@@ -334,7 +334,7 @@ def capture_docker_sandbox_trace(launcher: Launcher) -> None:
     log = 'docker-sandbox-probe'
     try:
         completed = launcher.compose_command(
-            ['exec', '-T', '-e', 'DEBUG=pw:browser', 'shipready', 'python', '-c', DOCKER_SANDBOX_PROBE],
+            ['exec', '-T', '-e', 'DEBUG=pw:browser', 'veritygate', 'python', '-c', DOCKER_SANDBOX_PROBE],
             log, 36, check=False,
         )
         status = f'Docker sandbox diagnostic command exit status: {completed.returncode}'
@@ -350,7 +350,7 @@ def capture_docker_sandbox_trace(launcher: Launcher) -> None:
 
 
 def qualify(mode: str, base: Path, logs: Path, version: str, timeout: float, *, git_archive: bool) -> dict:
-    source = base / 'ShipReady 验收 Sample'
+    source = base / 'VerityGate 验收 Sample'
     revision = stage_source(source, git_archive=git_archive)
     launcher = Launcher(mode, source, base, logs, timeout)
     client = Client(PORT, 5)
@@ -381,7 +381,7 @@ def qualify(mode: str, base: Path, logs: Path, version: str, timeout: float, *, 
                 'historical run failed to reproduce cross-revision classifications after restart')
         return {'passed': True, 'mode': mode, 'platform': platform.platform(), 'app_version': version,
                 'source': 'git_archive_head' if git_archive else 'working_files', 'archived_commit': revision,
-                'entrypoint': {'windows': 'Start-ShipReady.cmd', 'linux': 'bash start.sh',
+                'entrypoint': {'windows': 'Start-VerityGate.cmd', 'linux': 'bash start.sh',
                                'docker': 'docker compose up --build --wait'}[mode],
                 'staged_path_contains_spaces_and_cjk': True, 'workbench_assets_served': assets,
                 'ready_seconds': elapsed, 'model_calls': 'none; Live disabled and only Mock fixtures used',
@@ -419,7 +419,7 @@ def main() -> int:
     if options.mode == 'docker' and shutil.which('docker') is None:
         parser.error('Docker CLI and a real Docker daemon are required')
     require(not port_open(), f'use a fresh runner with port {PORT} unoccupied')
-    with TemporaryDirectory(prefix='ShipReady QA ') as temporary:
+    with TemporaryDirectory(prefix='VerityGate QA ') as temporary:
         base = Path(temporary)
         log_dir = base / 'logs'
         log_dir.mkdir()
@@ -430,7 +430,7 @@ def main() -> int:
             for log_file in sorted(log_dir.glob('*.log')):
                 detail = safe_log(log_file.read_text(encoding='utf-8', errors='replace')[-4500:])
                 print(f'\n--- {log_file.name} ---\n{detail}', file=sys.stderr)
-            print(f'ShipReady launcher qualification failed: {exc}', file=sys.stderr)
+            print(f'VerityGate launcher qualification failed: {exc}', file=sys.stderr)
             return 1
         finally:
             if options.log_dir:

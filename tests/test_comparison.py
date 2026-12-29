@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import unittest
 
-from shipready.comparison import CATEGORIES, compare_runs
+from veritygate.comparison import CATEGORIES, compare_runs
 
 _SHA = "0123456789abcdef" * 4
 

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from shipready.project_flow import run_project_verification
+from veritygate.project_flow import run_project_verification
 
 _PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfZsAAAAASUVORK5CYII=")
 
@@ -27,7 +27,7 @@ def _source(project_id: str = "project-one", **check_updates) -> dict:
 
 
 def _runner(*, wrong_revision: bool = False, missing_image: bool = False, failure: Exception | None = None):
-    module = types.ModuleType("shipready.project_runner")
+    module = types.ModuleType("veritygate.project_runner")
     module.describe_registered_check = lambda check: f'{check.get("test_id")} appears'
     module.project_evidence_names = lambda case_id: (f"check-{case_id}.png", f"check-{case_id}.observation.json")
     calls = []
@@ -65,7 +65,7 @@ class RegisteredFlowTests(unittest.IsolatedAsyncioTestCase):
         gateway = AsyncMock()
         events = []
         with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {stub.__name__: stub}), patch(
-            "shipready.orchestrator.request_triage", gateway
+            "veritygate.orchestrator.request_triage", gateway
         ):
             evidence = Path(folder)
             result = await run_project_verification(original, evidence, events.append)

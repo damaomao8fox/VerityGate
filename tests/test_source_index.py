@@ -6,8 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from shipready.source_index import build_source_index, digest, safe_source_path
-from shipready.impact import actual_changes, rank_candidates, build_impact
+from veritygate.source_index import build_source_index, digest, safe_source_path
+from veritygate.impact import actual_changes, rank_candidates, build_impact
 
 
 class SourceIndexTests(unittest.TestCase):

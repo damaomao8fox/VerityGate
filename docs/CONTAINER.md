@@ -9,9 +9,9 @@ docker compose ps
 docker compose down
 ```
 
-绑定地址固定为宿主机回环地址，不是公网部署。端口占用时，给 Compose 设置 `SHIPREADY_HOST_PORT`（默认 `7860`）。容器始终用镜像内的 Chromium 和 `/app/var/shipready` 数据目录；宿主机的 Chromium 或数据路径配置不适用于容器。未设置 `.env` 仍可用 Mock 跑真实浏览器验收。Live 的密钥只应通过后端环境设置，不进镜像、前端或源码。不要公开包含密钥的 Compose 展开配置。
+绑定地址固定为宿主机回环地址，不是公网部署。端口占用时，给 Compose 设置 `VERITYGATE_HOST_PORT`（默认 `7860`）。容器始终用镜像内的 Chromium 和 `/app/var/veritygate` 数据目录；宿主机的 Chromium 或数据路径配置不适用于容器。未设置 `.env` 仍可用 Mock 跑真实浏览器验收。Live 的密钥只应通过后端环境设置，不进镜像、前端或源码。不要公开包含密钥的 Compose 展开配置。
 
-`docker compose down` 保留 `shipready-data` 命名卷，含 SQLite、离线项目和验收证据。用**同一个 Compose 项目名**重启可继续使用原数据；换文件夹或版本时，可用 `docker compose -p <原项目名> …` 固定项目名。不要为了更新或停机使用 `down -v`，它会删除命名卷。
+`docker compose down` 保留 `veritygate-data` 命名卷，含 SQLite、离线项目和验收证据。用**同一个 Compose 项目名**重启可继续使用原数据；换文件夹或版本时，可用 `docker compose -p <原项目名> …` 固定项目名。不要为了更新或停机使用 `down -v`，它会删除命名卷。
 
 ## Docker 发布验收
 

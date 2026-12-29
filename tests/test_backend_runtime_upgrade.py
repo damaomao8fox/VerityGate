@@ -10,12 +10,12 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
+from veritygate.api import create_app
 from qa.runtime.harness import req, case, run, assert_evidence, text, race_steps, normal_steps, privacy_steps
 from qa.backend_runtime.harness import (MODELS_OFF, evidence_root, run_service,
     service_registration, instrumented_files, policy, api_case, inventory, coverage_api, by_endpoint)
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_BACKEND_RUNTIME_QA")=="1",
+@unittest.skipUnless(os.environ.get("VERITYGATE_BACKEND_RUNTIME_QA")=="1",
                      "Explicit independent real backend-runtime acceptance")
 class BackendRuntimeQA(unittest.TestCase):
     def setUp(self):
@@ -256,7 +256,7 @@ class BackendRuntimeQA(unittest.TestCase):
             print("Actual pending request cancelled; no fabricated backend spans",flush=True)
 
     def test_api_inventory_blocked_and_truncated_client_trace(self):
-        from shipready import runtime_trace
+        from veritygate import runtime_trace
         with run_service("instrumented",self.root/"target-blocked","A") as host:
             p=self.project(host,"Actual blocked/CSP inventory",auth=True,variant="A")
             inv=inventory(self.c,p,[{"method":"POST","path_template":"/api/signals"},
@@ -295,7 +295,7 @@ class BackendRuntimeQA(unittest.TestCase):
 
     def test_api_inventory_openapi_and_parameter_ambiguity(self):
         with run_service("self",self.root/"self") as host:
-            p=self.project(host,"Actual authorized ShipReady OpenAPI target",auth=False)
+            p=self.project(host,"Actual authorized VerityGate OpenAPI target",auth=False)
             with httpx.Client(timeout=4,trust_env=False) as h:
                 spec=h.get(host+"/openapi.json").json()
             names=["/api/v2/health","/api/health","/api/v2/projects"]

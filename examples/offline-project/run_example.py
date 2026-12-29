@@ -1,4 +1,4 @@
-"""Run one bundled ShipReady example through the local HTTP interface."""
+"""Run one bundled VerityGate example through the local HTTP interface."""
 from __future__ import annotations
 
 import argparse
@@ -68,7 +68,7 @@ def main() -> int:
                 print(f"Report: http://{HOST}:{PORT}/api/runs/{run_id}/report.html")
                 return 0 if snapshot["status"] == expect else 1
             time.sleep(0.4)
-        raise RuntimeError("Local run is still pending after 80 seconds. Check the ShipReady workbench.")
+        raise RuntimeError("Local run is still pending after 80 seconds. Check the VerityGate workbench.")
     except (OSError, ValueError, RuntimeError, http.client.HTTPException) as exc:
         print(f"Example did not complete: {exc}", file=sys.stderr)
         return 1

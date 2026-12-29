@@ -1,8 +1,8 @@
-# ShipReady · Architecture
+# VerityGate · Architecture
 
 v2 是增量领域模块，新增 projects/cases/runs/source/analysis/reports 路由，独立 SQLite sidecar 保存项目版本、用例、运行与本机分析任务；历史 v1 数据库保持不变。源码定位是只读索引与有限依赖路径，分析与浏览器工作队列相互独立。详见 [v2 契约](upgrade/contracts.md)。
 
-ShipReady verifies **functional** requirements against bundled synthetic fixtures
+VerityGate verifies **functional** requirements against bundled synthetic fixtures
 and explicitly registered, self-contained offline HTML. The workbench distinguishes
 real browser evidence from optional model annotations.
 
@@ -49,12 +49,12 @@ Workbench (Vue) → local FastAPI → per-run queue → workflow
 
 ## Persistence
 
-Default directory: `var/shipready` relative to the repository. With
-`SHIPREADY_DATA_DIR`, SQLite, evidence, and project snapshots all use that local
+Default directory: `var/veritygate` relative to the repository. With
+`VERITYGATE_DATA_DIR`, SQLite, evidence, and project snapshots all use that local
 directory. Back up the entire directory after stopping the service. See
 [startup, upgrade, and restore](DEPLOYMENT.md).
 
-- `.shipready.lock`: persistent lock carrier file. The operating system releases
+- `.veritygate.lock`: persistent lock carrier file. The operating system releases
   its lock when the process exits. File presence alone does not indicate a
   running instance; don't remove the carrier file.
 

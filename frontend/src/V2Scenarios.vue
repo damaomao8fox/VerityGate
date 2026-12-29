@@ -43,7 +43,7 @@ const stepLabel=(raw:unknown)=>{
   return [actionNames[step.action||'']||step.action,step.method,step.path,step.target?.test_id||step.target?.name,detail].filter(Boolean).join(' ')
 }
 const json=(value:unknown)=>JSON.stringify(value,null,2)
-const example=json({schema:'shipready.scenario-oracle/v1',plans:[{
+const example=json({schema:'veritygate.scenario-oracle/v1',plans:[{
   name:'页面标题核对',steps:[{action:'open'}],
   assertions:[{kind:'text',target:{test_id:'page-title'},expected_from:'title'}],
   vectors:[{name:'正常页',category:'NORMAL',expected:{title:'独立需求指定的标题'}}],

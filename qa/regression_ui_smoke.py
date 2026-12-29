@@ -26,7 +26,7 @@ def main() -> int:
     origin = f'http://{host}'
     errors = []
     with sync_playwright() as pw:
-        binary = os.environ.get('SHIPREADY_CHROMIUM_EXECUTABLE')
+        binary = os.environ.get('VERITYGATE_CHROMIUM_EXECUTABLE')
         options = {'executable_path': binary} if binary else {}
         browser = pw.chromium.launch(headless=True, **options)
         with browser.new_context(viewport={'width': 1440, 'height': 900}, service_workers='block') as context:

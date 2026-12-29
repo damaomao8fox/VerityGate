@@ -2,7 +2,7 @@
 
 No real vehicle, user, credential, model or database data. Explicitly launch this
 fixture on an unused loopback port with `SR_RACE_VARIANT=A|B|C python -m uvicorn
-server:app --host 127.0.0.1 --port PORT` from this directory. ShipReady never
+server:app --host 127.0.0.1 --port PORT` from this directory. VerityGate never
 runs imported source; the independent QA harness starts and terminates the
 registered service.
 

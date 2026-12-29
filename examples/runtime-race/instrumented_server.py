@@ -15,7 +15,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from shipready.backend_trace_sdk import BackendTraceMiddleware, span
+from veritygate.backend_trace_sdk import BackendTraceMiddleware, span
 
 ROOT = Path(__file__).resolve().parent
 VARIANT = os.environ.get("SR_RACE_VARIANT", "B")
@@ -49,7 +49,7 @@ async def lookup_metric(vehicle: str) -> int:
         await asyncio.sleep(delay)  # genuine upstream delay, not a test-step delay
         with span("db.query", kind="db"):
             # A real in-memory SQLite call on invented rows. The SDK span is a
-            # service declaration; ShipReady is not tracing SQLite internals.
+            # service declaration; VerityGate is not tracing SQLite internals.
             with closing(sqlite3.connect(":memory:")) as conn:
                 conn.execute("CREATE TABLE reading(vehicle TEXT PRIMARY KEY, value INTEGER)")
                 conn.executemany("INSERT INTO reading VALUES (?,?)",
@@ -71,7 +71,7 @@ async def signals(vehicle: str, private_probe: str | None = None):
 async def probe(request: Request):
     with span("http.handler", kind="handler"):
         # No request identifier or header contents are echoed.
-        return {"received": request.headers.get("X-ShipReady-Trace-Request") is not None}
+        return {"received": request.headers.get("X-VerityGate-Trace-Request") is not None}
 
 @app.get("/api/error")
 async def error_probe():

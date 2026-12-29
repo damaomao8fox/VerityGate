@@ -14,10 +14,10 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
-from shipready.api import create_app
-from shipready import backend_trace_ingest as ingest
-from shipready import backend_trace_sdk as sdk
-from shipready.v2_cases import validate_draft,rule_digest
+from veritygate.api import create_app
+from veritygate import backend_trace_ingest as ingest
+from veritygate import backend_trace_sdk as sdk
+from veritygate.v2_cases import validate_draft,rule_digest
 
 def new_id(prefix):return prefix+"_"+uuid4().hex
 
@@ -101,9 +101,9 @@ HTML=b"""<!doctype html><main><button data-testid="run">Start both</button><div 
 <script>
 document.querySelector('[data-testid=run]').onclick=async function(){
  document.cookie='synthetic=USER_COOKIE_NEVER_FORWARD';\x20
- const [a,b]=await Promise.all(['/api/a','/api/b'].map(path=>fetch(path,{headers:{'X-ShipReady-Trace-Request':'rq_11111111111111111111111111111111','Authorization':'USER_HEADER_NEVER_FORWARD'}})));
+ const [a,b]=await Promise.all(['/api/a','/api/b'].map(path=>fetch(path,{headers:{'X-VerityGate-Trace-Request':'rq_11111111111111111111111111111111','Authorization':'USER_HEADER_NEVER_FORWARD'}})));
  const ack=await Promise.all([a.json(),b.json()]);
- document.querySelector('[data-testid=done]').textContent=ack.every(x=>x.ok)&&!a.headers.get('x-shipready-trace')&&!b.headers.get('x-shipready-trace')?'done':'bad';
+ document.querySelector('[data-testid=done]').textContent=ack.every(x=>x.ok)&&!a.headers.get('x-veritygate-trace')&&!b.headers.get('x-veritygate-trace')?'done':'bad';
 };
 </script></main>"""
 
@@ -112,7 +112,7 @@ MANY_HTML=b"""<!doctype html><button data-testid="run">Start many</button><div d
 
 class CollectorTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(prefix="shipready-backend-02-")
+        self.temp=tempfile.TemporaryDirectory(prefix="veritygate-backend-02-")
         self.root=Path(self.temp.name)
         self.client=TestClient(create_app(data_dir=self.root));self.client.__enter__()
         self.seen=[];self.release=threading.Event();self.slow=threading.Event();self.delay_b=threading.Event()
@@ -121,7 +121,7 @@ class CollectorTests(unittest.TestCase):
             def log_message(self,*args):pass
             def do_GET(self):
                 path=urlsplit(self.path).path
-                rid=self.headers.get("X-ShipReady-Trace-Request")
+                rid=self.headers.get("X-VerityGate-Trace-Request")
                 host.seen.append((path,rid,self.headers.get("Cookie"),self.headers.get("Authorization")))
                 if path in ("/outside","/never"):
                     self.send_response(404);self.end_headers();return
@@ -149,8 +149,8 @@ class CollectorTests(unittest.TestCase):
                 if path=="/api/error":doc["spans"][1]["status"]="error"
                 if path!="/api/missing":
                     val="x"*13000 if path=="/api/oversize" else encode(doc)
-                    self.send_header("X-ShipReady-Trace",val)
-                    if path=="/api/duplicate":self.send_header("X-ShipReady-Trace",val)
+                    self.send_header("X-VerityGate-Trace",val)
+                    if path=="/api/duplicate":self.send_header("X-VerityGate-Trace",val)
                 self.send_header("Content-Length",str(len(body)))
                 self.end_headers()
                 try:self.wfile.write(body);self.wfile.flush()
@@ -252,7 +252,7 @@ class CollectorTests(unittest.TestCase):
              {"action":"wait","target":{"test_id":"done"},"value":"done","timeout_ms":5000}],
              assertions=[{"kind":"text","target":{"test_id":"done"},"expected":"done"}])
         rid=self.start(p,[c]);run=self.finish(rid)
-        if run["status"]=="BLOCKED" and os.getenv("SHIPREADY_REQUIRE_BROWSER")!="1":self.skipTest(str(run["cases"]))
+        if run["status"]=="BLOCKED" and os.getenv("VERITYGATE_REQUIRE_BROWSER")!="1":self.skipTest(str(run["cases"]))
         self.assertEqual(run["status"],"PASS",run)
         t=self.trace(rid);events=t["events"]
         starts=[e for e in events if e["kind"]=="request_start" and e["path"] in ("/api/a","/api/b")]
@@ -286,7 +286,7 @@ class CollectorTests(unittest.TestCase):
              {"action":"wait","target":{"test_id":"done"},"value":"done","timeout_ms":5000}],
              assertions=[{"kind":"text","target":{"test_id":"done"},"expected":"done"}])
         rid=self.start(p,[c]);run=self.finish(rid)
-        if run["status"]=="BLOCKED" and os.getenv("SHIPREADY_REQUIRE_BROWSER")!="1":self.skipTest(str(run["cases"]))
+        if run["status"]=="BLOCKED" and os.getenv("VERITYGATE_REQUIRE_BROWSER")!="1":self.skipTest(str(run["cases"]))
         self.assertEqual(run["status"],"PASS",run)
         trace=self.trace(rid)
         self.assertTrue(trace["truncated"],trace)

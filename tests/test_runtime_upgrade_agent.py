@@ -9,8 +9,8 @@ import json, os, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
-from shipready.api import create_app
-from shipready import v2_agent_analysis as agent
+from veritygate.api import create_app
+from veritygate import v2_agent_analysis as agent
 from qa.runtime.harness import MODELS_OFF,req,rule,case,run,assert_evidence,text,step
 
 BASE="/analysis/agent"
@@ -20,11 +20,11 @@ HTML="""<!doctype html><html><body><output data-testid="demo-units"></output>
 JS="""export function calcUnits(quantity,weight){return weight;}
 document.querySelector('[data-testid=demo-units]').textContent=String(calcUnits(4,7));"""
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_RUNTIME_QA")=="1","Explicit independent runtime QA")
+@unittest.skipUnless(os.environ.get("VERITYGATE_RUNTIME_QA")=="1","Explicit independent runtime QA")
 class AgentNegativeQA(unittest.TestCase):
     def test_real_evidence_forged_expired_revoked_stale(self):
-        with tempfile.TemporaryDirectory(prefix="shipready-runtime-agent-independent-") as td, patch.dict(os.environ, {
-            **MODELS_OFF,"SHIPREADY_SOL_AGENT_ENABLED":"1",
+        with tempfile.TemporaryDirectory(prefix="veritygate-runtime-agent-independent-") as td, patch.dict(os.environ, {
+            **MODELS_OFF,"VERITYGATE_SOL_AGENT_ENABLED":"1",
         }), TestClient(create_app(data_dir=Path(td)),base_url="http://127.0.0.1",
                         client=("127.0.0.1",40001)) as c:
             p=req(c,"POST","/projects/import",{"name":"Independent synthetic units",

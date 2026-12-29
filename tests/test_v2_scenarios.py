@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
+from veritygate.api import create_app
 
 V2 = "/api/v2"
 HTML = """<!doctype html><meta charset=utf-8><form>
@@ -116,11 +116,11 @@ def browser_oracle(*, upto=4, expected="可用", base_only=False):
     else:
         plan_def["integer_range"]={"input":"days","min":1,"max":upto,"accepted":{"message":expected},
                                   "rejected":{"message":"不可用"},"empty":{"message":"需填写"}}
-    return {"schema":"shipready.scenario-oracle/v1","plans":[plan_def]}
+    return {"schema":"veritygate.scenario-oracle/v1","plans":[plan_def]}
 
 
 def http_oracle(path="/api/slots/sample-1"):
-    return {"schema":"shipready.scenario-oracle/v1","plans":[{"name":"Get slot",
+    return {"schema":"veritygate.scenario-oracle/v1","plans":[{"name":"Get slot",
        "steps":[{"action":"api","method":"GET","path_from":"path"}],
        "assertions":[{"kind":"api_status","expected":200},{"kind":"api_field","field":"slots","expected_from":"slots"}],
        "vectors":[{"name":"Normal","category":"NORMAL","inputs":{"path":path},"expected":{"slots":3}}]}]}
@@ -226,7 +226,7 @@ def test_conflicting_expectation_second_approval_blocks_preview_and_existing_run
 
 def test_duplicate_json_missing_expectation_and_unimplemented_network_stay_blocked(api):
     p=target(api)
-    malformed='{"schema":"shipready.scenario-oracle/v1","plans":[],"plans":[]}'
+    malformed='{"schema":"veritygate.scenario-oracle/v1","plans":[],"plans":[]}'
     rule(api,p,malformed)
     invalid=browser_oracle(base_only=True)
     invalid["plans"][0]["assertions"]=[{"kind":"visible","test_id":"answer","expected":None}]
@@ -320,7 +320,7 @@ def test_actual_browser_derived_inclusive_bounds_failure_and_retest(api,tmp_path
         if original:
             assert queue(api,current,[original],status=409)["code"]=="SCENARIO_REVISION_MISMATCH"
         result=terminal(api,queue(api,current,approved))
-        if result["status"]=="BLOCKED" and not p and os.environ.get("SHIPREADY_REQUIRE_BROWSER")!="1":
+        if result["status"]=="BLOCKED" and not p and os.environ.get("VERITYGATE_REQUIRE_BROWSER")!="1":
             pytest.skip("Chromium sandbox could not run in this test environment.")
         assert result["status"]==expected_status,result
         if broken:

@@ -20,20 +20,20 @@ from fastapi.testclient import TestClient
 import httpx
 from PIL import Image
 
-from shipready.api import create_app
-from shipready.model_gateway import request_triage
+from veritygate.api import create_app
+from veritygate.model_gateway import request_triage
 
 _CASE_ID = "order_total"
 _ADVICE = {"case_id": _CASE_ID, "priority": "HIGH", "category": "CALCULATION"}
 _RUNTIME = {
-    "SHIPREADY_API_BASE_URL": "https://failure-review-test.invalid/v1",
-    "SHIPREADY_API_KEY": "failure-review-local-test-only",
-    "SHIPREADY_MODEL": "synthetic-review-test",
-    "SHIPREADY_MODEL_CALL_BUDGET": "1",
-    "SHIPREADY_MODEL_MAX_RETRIES": "0",
-    "SHIPREADY_MODEL_TIMEOUT_S": "5",
-    "SHIPREADY_MODEL_MAX_TOKENS": "320",
-    "SHIPREADY_MODEL_TOKEN_FIELD": "max_tokens",
+    "VERITYGATE_API_BASE_URL": "https://failure-review-test.invalid/v1",
+    "VERITYGATE_API_KEY": "failure-review-local-test-only",
+    "VERITYGATE_MODEL": "synthetic-review-test",
+    "VERITYGATE_MODEL_CALL_BUDGET": "1",
+    "VERITYGATE_MODEL_MAX_RETRIES": "0",
+    "VERITYGATE_MODEL_TIMEOUT_S": "5",
+    "VERITYGATE_MODEL_MAX_TOKENS": "320",
+    "VERITYGATE_MODEL_TOKEN_FIELD": "max_tokens",
 }
 
 
@@ -63,7 +63,7 @@ class FailureReviewContractTests(unittest.TestCase):
     def assert_functional_review(self, result: dict) -> dict:
         cases = {row["id"]: row for row in result["cases"]}
         if cases and {row["status"] for row in cases.values()} == {"BLOCKED"}:
-            if os.environ.get("SHIPREADY_REQUIRE_BROWSER") != "1":
+            if os.environ.get("VERITYGATE_REQUIRE_BROWSER") != "1":
                 self.skipTest("Install Chromium to exercise real failure-review screenshots")
         self.assertEqual(len(cases), 7, result.get("events"))
         self.assertEqual(sum(row["status"] == "FAIL" for row in cases.values()), 6, cases)
@@ -74,7 +74,7 @@ class FailureReviewContractTests(unittest.TestCase):
         return cases[_CASE_ID]
 
     def test_browser_artifact_link_scope_and_unavailable_evidence_do_not_rewrite_reports(self) -> None:
-        with patch.dict(os.environ, {"SHIPREADY_LIVE_ENABLED": "0"}), self.client() as client:
+        with patch.dict(os.environ, {"VERITYGATE_LIVE_ENABLED": "0"}), self.client() as client:
             path, before, result = self.run_faulty(client, "mock")
             case = self.assert_functional_review(result)
             self.assertEqual(result["status"], "FAIL")
@@ -140,8 +140,8 @@ class FailureReviewContractTests(unittest.TestCase):
             return await request_triage(settings, cases, transport=httpx.MockTransport(provider))
 
         with (
-            patch.dict(os.environ, {**_RUNTIME, "SHIPREADY_LIVE_ENABLED": "1"}),
-            patch("shipready.orchestrator.request_triage", request_local),
+            patch.dict(os.environ, {**_RUNTIME, "VERITYGATE_LIVE_ENABLED": "1"}),
+            patch("veritygate.orchestrator.request_triage", request_local),
             self.client() as client,
         ):
             path, before, accepted = self.run_faulty(client, "live")
@@ -160,12 +160,12 @@ class FailureReviewContractTests(unittest.TestCase):
                 "status": "BLOCKED", "functional_status": "FAIL",
             })
             self.assertEqual(len(requests), 2)
-            self.assertTrue(all(str(url) == _RUNTIME["SHIPREADY_API_BASE_URL"] + "/chat/completions" for url in requests))
+            self.assertTrue(all(str(url) == _RUNTIME["VERITYGATE_API_BASE_URL"] + "/chat/completions" for url in requests))
             for name in case["evidence"]:
                 response = client.get(f"{rejected_path}/artifacts/{name}")
                 self.assertEqual(response.status_code, 200)
             self.assertEqual(client.get(path + "/report.json").content, before.content)
-            self.assertNotIn(_RUNTIME["SHIPREADY_API_KEY"], rejected_report.text)
+            self.assertNotIn(_RUNTIME["VERITYGATE_API_KEY"], rejected_report.text)
 
 
 if __name__ == "__main__":

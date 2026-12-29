@@ -46,7 +46,7 @@ metadata without turning it into new path or source proof.
 ## Isolated verification
 
 Run `tests/test_runtime_timeline.py` with the locked interpreter and
-`SHIPREADY_CHROMIUM_EXECUTABLE` set to the installed sandbox-capable Chromium.
+`VERITYGATE_CHROMIUM_EXECUTABLE` set to the installed sandbox-capable Chromium.
 It uses actual loopback HTTP, real Chromium where configured, explicitly
 registered synthetic fixtures, and a mock of the model transport for
 protocol assertions. The model fixture is not real inference. The build's

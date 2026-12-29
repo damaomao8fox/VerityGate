@@ -27,7 +27,7 @@ independently SHA256-verified. No user data or source was overwritten.
 
 ## Actual acceptance scope
 
-### ShipReady accepts ShipReady (separate service and runner)
+### VerityGate accepts VerityGate (separate service and runner)
 
 Start a second isolated instance, explicitly register it as a loopback service,
 approve two independent requirements, and run by the separate primary runner.
@@ -161,13 +161,13 @@ real sandbox Chromium. The service subprocess harness is exercised on Linux
 with a pre-bound inherited loopback socket. Do not disable the sandbox.
 
 ```bash
-SHIPREADY_RUNTIME_QA=1 SHIPREADY_REQUIRE_BROWSER=1 SHIPREADY_LIVE_ENABLED=0 \
-SHIPREADY_CHROMIUM_EXECUTABLE=/path/to/sandboxed/chromium \
+VERITYGATE_RUNTIME_QA=1 VERITYGATE_REQUIRE_BROWSER=1 VERITYGATE_LIVE_ENABLED=0 \
+VERITYGATE_CHROMIUM_EXECUTABLE=/path/to/sandboxed/chromium \
 python -B -m pytest -q -s -p no:cacheprovider tests/test_runtime_upgrade_e2e.py tests/test_runtime_upgrade_agent.py
 ```
 
 Optional QA evidence retention is explicitly enabled by
-`SHIPREADY_KEEP_RUNTIME_QA=1`, resulting in a fresh isolated temporary directory.
+`VERITYGATE_KEEP_RUNTIME_QA=1`, resulting in a fresh isolated temporary directory.
 No retained raw JSON/screenshots, data directories, paths tied to a particular
 machine, model capabilities, tokens, or internal credentials are published.
 The separate `qa/runtime/verify_actual_sol.py` utility accepts explicit

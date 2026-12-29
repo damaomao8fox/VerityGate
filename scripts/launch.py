@@ -21,11 +21,11 @@ FRONTEND = ROOT / "frontend"
 DIST = FRONTEND / "dist"
 RUNTIME_PYTHON = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 DOTENV = ROOT / ".env"
-CACHE_DIR = ROOT / ".shipready_deps"
+CACHE_DIR = ROOT / ".veritygate_deps"
 BUILD_CACHE = CACHE_DIR / "workbench-build.json"
-INSTALL_CACHE = VENV / ".shipready-python.json"
+INSTALL_CACHE = VENV / ".veritygate-python.json"
 LOCKFILE = ROOT / "requirements.lock"
-CONFIG_NAMES = ("SHIPREADY_PORT", "SHIPREADY_CHROMIUM_EXECUTABLE", "PLAYWRIGHT_BROWSERS_PATH")
+CONFIG_NAMES = ("VERITYGATE_PORT", "VERITYGATE_CHROMIUM_EXECUTABLE", "PLAYWRIGHT_BROWSERS_PATH")
 WINDOWS = os.name == "nt"
 CACHE_SCHEMA = 1
 
@@ -35,7 +35,7 @@ class StartupError(RuntimeError):
 
 
 def log(message: str) -> None:
-    print(f"[shipready] {message}", flush=True)
+    print(f"[veritygate] {message}", flush=True)
 
 
 def _pins_are_ready() -> bool:
@@ -71,7 +71,7 @@ def _local_config() -> dict[str, str]:
 def _browser_probe() -> int:
     from playwright.sync_api import Error, sync_playwright
 
-    executable = os.environ.get("SHIPREADY_CHROMIUM_EXECUTABLE") or None
+    executable = os.environ.get("VERITYGATE_CHROMIUM_EXECUTABLE") or None
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=executable, timeout=12_000, chromium_sandbox=True)
@@ -91,7 +91,7 @@ def _serve(port: str) -> int:
 
     if DOTENV.is_file():
         load_dotenv(DOTENV, encoding="utf-8-sig", override=False)
-    config = uvicorn.Config("shipready.api:app", host="127.0.0.1", port=int(port))
+    config = uvicorn.Config("veritygate.api:app", host="127.0.0.1", port=int(port))
     server = uvicorn.Server(config)
     if WINDOWS:
         signal.signal(signal.SIGBREAK, lambda _signum, frame: server.handle_exit(signal.SIGINT, frame))
@@ -105,7 +105,7 @@ def _runtime(action: str, *args: str) -> list[str]:
 
 def _safe_install_env() -> dict[str, str]:
     # pip, npm and the browser installer do not need a model credential.
-    return {key: value for key, value in os.environ.items() if key.upper() != "SHIPREADY_API_KEY"}
+    return {key: value for key, value in os.environ.items() if key.upper() != "VERITYGATE_API_KEY"}
 
 
 def _run(command: list[str], phase: str, *, cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
@@ -162,7 +162,7 @@ def _setup_lock() -> Iterator[None]:
             try:
                 msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
-                raise StartupError("Another ShipReady window is preparing this copy. Wait for it to finish.") from None
+                raise StartupError("Another VerityGate window is preparing this copy. Wait for it to finish.") from None
             try:
                 yield
             finally:
@@ -174,13 +174,13 @@ def _setup_lock() -> Iterator[None]:
             try:
                 fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise StartupError("Another ShipReady window is preparing this copy. Wait for it to finish.") from None
+                raise StartupError("Another VerityGate window is preparing this copy. Wait for it to finish.") from None
             yield
 
 
 def _python_ready(force: bool) -> None:
     if sys.version_info[:2] != (3, 12):
-        raise StartupError("Python 3.12 is required; set SHIPREADY_PYTHON to its executable if needed.")
+        raise StartupError("Python 3.12 is required; set VERITYGATE_PYTHON to its executable if needed.")
     if not RUNTIME_PYTHON.is_file():
         if VENV.exists() and any(VENV.iterdir()):
             raise StartupError("The existing .venv is incomplete; move it aside before retrying.")
@@ -212,9 +212,9 @@ def _python_ready(force: bool) -> None:
 def _prepare_browser(config: dict[str, str]) -> None:
     env = _safe_install_env()
     env.update(config)
-    explicit = config.get("SHIPREADY_CHROMIUM_EXECUTABLE")
+    explicit = config.get("VERITYGATE_CHROMIUM_EXECUTABLE")
     if explicit and (not Path(explicit).is_absolute() or not Path(explicit).is_file()):
-        raise StartupError("SHIPREADY_CHROMIUM_EXECUTABLE must refer to an existing absolute executable path.")
+        raise StartupError("VERITYGATE_CHROMIUM_EXECUTABLE must refer to an existing absolute executable path.")
     probe = _runtime("--internal-browser-probe")
     outcome = subprocess.run(probe, env=env, check=False).returncode
     if outcome == 0:
@@ -253,7 +253,7 @@ def _prepare_frontend(force: bool) -> None:
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", node_version)
     if not match or tuple(map(int, match.groups())) < (22, 12, 0):
         raise StartupError("Node.js 22.12 or newer is required to build the workbench.")
-    npm_cache = FRONTEND / "node_modules" / ".shipready-npm.json"
+    npm_cache = FRONTEND / "node_modules" / ".veritygate-npm.json"
     node_stamp = {"schema": CACHE_SCHEMA, "lock": _contents_digest(lock_inputs), "node": node_version}
     node_modules_ready = (FRONTEND / "node_modules" / "vite" / "bin" / "vite.js").is_file() and (
         FRONTEND / "node_modules" / "vue-tsc" / "bin" / "vue-tsc.js"
@@ -315,10 +315,10 @@ def main() -> int:
         except KeyboardInterrupt:
             return 130
 
-    parser = argparse.ArgumentParser(description="Prepare and start the loopback-only ShipReady workbench.")
+    parser = argparse.ArgumentParser(description="Prepare and start the loopback-only VerityGate workbench.")
     parser.add_argument("--setup-only", action="store_true", help="Prepare and verify dependencies without starting a server.")
     parser.add_argument("--rebuild", action="store_true", help="Refresh locked Python/Node dependencies and rebuild the workbench.")
-    parser.add_argument("--port", help="Loopback port (default: SHIPREADY_PORT or 7860).")
+    parser.add_argument("--port", help="Loopback port (default: VERITYGATE_PORT or 7860).")
     args = parser.parse_args()
 
     try:
@@ -327,13 +327,13 @@ def main() -> int:
         with _setup_lock():
             _python_ready(args.rebuild)
             config = json.loads(subprocess.check_output(_runtime("--internal-config"), text=True, env=_safe_install_env()))
-            port = _port(args.port if args.port is not None else config.get("SHIPREADY_PORT", "7860"))
+            port = _port(args.port if args.port is not None else config.get("VERITYGATE_PORT", "7860"))
             _prepare_browser(config)
             _prepare_frontend(args.rebuild)
         if args.setup_only:
             log("Setup complete. No server was started.")
             return 0
-        log(f"Starting ShipReady at http://127.0.0.1:{port} (Ctrl+C to stop).")
+        log(f"Starting VerityGate at http://127.0.0.1:{port} (Ctrl+C to stop).")
         command = _runtime("--internal-serve", port)
         if WINDOWS:
             return _wait_on_windows(command)
@@ -343,7 +343,7 @@ def main() -> int:
         log("Stopped.")
         return 130
     except (StartupError, OSError, subprocess.SubprocessError, ValueError) as exc:
-        print(f"[shipready] Startup stopped: {exc}", file=sys.stderr, flush=True)
+        print(f"[veritygate] Startup stopped: {exc}", file=sys.stderr, flush=True)
         return 1
 
 

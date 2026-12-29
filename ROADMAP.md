@@ -1,4 +1,4 @@
-# ShipReady roadmap
+# VerityGate roadmap
 
 | Version | Scope | Release gate |
 | --- | --- | --- |

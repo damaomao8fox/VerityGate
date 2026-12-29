@@ -44,7 +44,7 @@ cases and explicitly separate controls yields 57/57 normal controls PASS,
 false business reports; it is NOT the original set's success rate.
 Supported failing sample file Top3 11/11 (base 10/11); symbol 10/11; precise
 shared-impact recommendations 2/2 (base 0/2, broad fallback 2/2).
-Self-acceptance used separate running ShipReady verifier and target, isolated
+Self-acceptance used separate running VerityGate verifier and target, isolated
 DBs and independent assertions: normal A and restored C PASS, deliberately
 faulted report B FAIL. The report mutation is a controlled self-test, not a
 claim that this fault existed in the real release.
@@ -71,7 +71,7 @@ Codex CLI incompatible with required isolation flags, BLOCKED without bypass.
 ## Known limitations
 
 - Real third-party production project qualification not complete; blind fixtures
-  are independently authored synthetic applications, plus actual ShipReady.
+  are independently authored synthetic applications, plus actual VerityGate.
 - Native form submission is blocked, not business failure. Network fault
   injection, automatic destructive operations, complex dynamic paths and
   arbitrary project startup remain unsupported/explicitly unknown.

@@ -4,7 +4,7 @@
 
 本轮从已发布 D2（`b7f5d18f512eb65f774e85534f72fb76073f76be`）加用户本机 SOL 接入的 12 个源码变更开始。191 个公开源文件逐 SHA-256 核验，实际 `.env`、账号凭据/CLI 登录态、运行数据、模型、依赖和未验证产物均不迁移。既有 CLI `sol` 和 `local` provider 保留；新增 `sol_agent` 明确独立，不伪造或替代已授权 CLI。禁止将外部推理视为功能验收，禁止把源码候选当成执行事实，禁止自动运行上传源码或自动部署远端。
 
-所有 v2 router 仍无自身公共前缀，由 `api.py` 统一挂载 `/api/v2`；新领域仅新增前缀表，不破坏历史 schema；报告读取失败必须隔离。开发和验收全部使用独立 `SHIPREADY_DATA_DIR`，以真实合成页面/明确授权回环测试服务为运行目标；默认关闭 SOL、千问与真实模型调用。测试不得使用账号或实际项目私有数据。
+所有 v2 router 仍无自身公共前缀，由 `api.py` 统一挂载 `/api/v2`；新领域仅新增前缀表，不破坏历史 schema；报告读取失败必须隔离。开发和验收全部使用独立 `VERITYGATE_DATA_DIR`，以真实合成页面/明确授权回环测试服务为运行目标；默认关闭 SOL、千问与真实模型调用。测试不得使用账号或实际项目私有数据。
 
 ## 文件所有权
 
@@ -20,7 +20,7 @@
 
 ## 01 需求知识与覆盖
 
-`shipready.v2_knowledge:router`。`POST /knowledge/projects/{project_id}/requirements`（201）正文：`{revision,title,source:{document,paragraph,text,start_line?,end_line?,format?},expected,scope,conflicts,unknowns}`。服务端创建 `draft`，人工 `POST .../{requirement_id}/approve` 需固定 `requirement_version`、完整原文、独立非空 expected/scope、没有未解决冲突/未知。`POST .../{requirement_id}/revisions` 使用 `base_requirement_version` 和目标项目 revision 派生 draft；`GET .../requirements?revision=...`、详情 `?requirement_version=...`、versions、retire 和 `POST .../paragraphs`（原文拆分，不主动推理）。批准的版本不能被覆盖。
+`veritygate.v2_knowledge:router`。`POST /knowledge/projects/{project_id}/requirements`（201）正文：`{revision,title,source:{document,paragraph,text,start_line?,end_line?,format?},expected,scope,conflicts,unknowns}`。服务端创建 `draft`，人工 `POST .../{requirement_id}/approve` 需固定 `requirement_version`、完整原文、独立非空 expected/scope、没有未解决冲突/未知。`POST .../{requirement_id}/revisions` 使用 `base_requirement_version` 和目标项目 revision 派生 draft；`GET .../requirements?revision=...`、详情 `?requirement_version=...`、versions、retire 和 `POST .../paragraphs`（原文拆分，不主动推理）。批准的版本不能被覆盖。
 
 需求引用固定 `req_<uuid>@1` 或 `{requirement_id,requirement_version}`。`GET /knowledge/projects/{project_id}/coverage?revision=...&run_id=...` 精确限制在项目、不可变修订和实测运行。返回 `{project_id,revision,run_id,run_selection,counts:{approved_total,mapped_total,PASS,FAIL,NOT_TESTED,UNKNOWN},rows:[{requirement_id,requirement_version,reference,title,status,reason,mapped_cases:[{case_id,case_version,rule_digest,status,reason,observation_refs:[{case_id,case_version,assertion_id,step_id,status,evidence_ids}]}]}],limitations}`。无批准需求、无固定引用或证据缺失时不得伪造 PASS；历史运行不自动跟随新版需求。
 
@@ -30,7 +30,7 @@
 
 用例新增 `observe`（明确目标，只读观察）与 `wait_requests`（`value:{path,count,method?}`，1–20 次实际完成，安全无查询路径）；不把等待成功本身作为独立业务断言。`trace_policy` 可选且参与固定批准用例版本与规则摘要，仅支持 `{synthetic:true,paths:[],query_values:{},response_values:{},dom_values:[]}`；路径最多30，字段白名单最多8键、每键最多16个安全合成值，DOM最多32个。未经批准的值不采集，不能借 policy 读取敏感字段，默认只采集元数据。
 
-`GET /runs/{run_id}/trace-links`（`shipready.v2_source.get_trace_links`）返回 `{run_id,project_id,revision,source_binding,links:[{event_id,source_ref_id,path,symbol,start_line,end_line,snippet_hash,kind,basis,confidence,limitations,evidence_ids,case_id}],runtime_relations,unknowns,candidate_only:true,coverage_confirmed:false,backend_execution:"unknown"}`；来源快照路径、行号和 hash 须重新核验。`runtime_relations` 可保存同一请求的请求/响应事件和同用例同方法路径的真实乱序到达顺序；明确区分顺序观察和页面状态/实测断言。只读静态/运行线索的候选连接，绝非已证明代码级归因或执行覆盖。源和运行未核实时明确限制，禁止虚构关系。
+`GET /runs/{run_id}/trace-links`（`veritygate.v2_source.get_trace_links`）返回 `{run_id,project_id,revision,source_binding,links:[{event_id,source_ref_id,path,symbol,start_line,end_line,snippet_hash,kind,basis,confidence,limitations,evidence_ids,case_id}],runtime_relations,unknowns,candidate_only:true,coverage_confirmed:false,backend_execution:"unknown"}`；来源快照路径、行号和 hash 须重新核验。`runtime_relations` 可保存同一请求的请求/响应事件和同用例同方法路径的真实乱序到达顺序；明确区分顺序观察和页面状态/实测断言。只读静态/运行线索的候选连接，绝非已证明代码级归因或执行覆盖。源和运行未核实时明确限制，禁止虚构关系。
 
 ## 04 独立 Agent 任务
 

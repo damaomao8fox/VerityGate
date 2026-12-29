@@ -90,7 +90,7 @@ def run_path(run_id: str) -> str:
 def health(client: Client, version: str) -> None:
     info = client.json('/api/health')
     require(info.get('version') == version and info.get('live_configured') is False,
-            f'requires local ShipReady {version} with Live disabled')
+            f'requires local VerityGate {version} with Live disabled')
 
 
 def only_public(metadata: dict, project: dict | None = None) -> None:
@@ -289,7 +289,7 @@ def workbench(client: Client, output: Path) -> dict:
     base = project_path(project)
     errors = []
     with sync_playwright() as playwright:
-        executable = os.environ.get('SHIPREADY_CHROMIUM_EXECUTABLE')
+        executable = os.environ.get('VERITYGATE_CHROMIUM_EXECUTABLE')
         flags = {'executable_path': executable} if executable else {}
         using = playwright.chromium.launch(headless=True, chromium_sandbox=True, **flags)
         with using, using.new_context(viewport={'width': 1440, 'height': 900}, service_workers='block') as context:

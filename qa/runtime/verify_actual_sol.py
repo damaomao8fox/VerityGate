@@ -5,7 +5,7 @@ on a copied isolated test directory, never the original worker evidence.
 from pathlib import Path
 import argparse, tempfile, json, hashlib, shutil, os
 from fastapi.testclient import TestClient
-from shipready.api import create_app
+from veritygate.api import create_app
 from qa.runtime.harness import req, MODELS_OFF, assert_evidence
 
 def main():
@@ -22,9 +22,9 @@ def main():
     if "status" in outcome:assert outcome["status"]=="complete"
     hashes=lambda p:{x.relative_to(p).as_posix():hashlib.sha256(x.read_bytes()).hexdigest() for x in p.rglob("*") if x.is_file()}
     original_hash=hashes(original)
-    with tempfile.TemporaryDirectory(prefix="shipready-independent-sol-proof-") as td:
+    with tempfile.TemporaryDirectory(prefix="veritygate-independent-sol-proof-") as td:
         dest=Path(td)/"data";shutil.copytree(original,dest)
-        os.environ.update(MODELS_OFF,SHIPREADY_SOL_AGENT_ENABLED="0")
+        os.environ.update(MODELS_OFF,VERITYGATE_SOL_AGENT_ENABLED="0")
         # Public agent status is readable even with new job creation disabled if
         # implementation permits; never ask to claim, preview, submit or enable.
         with TestClient(create_app(data_dir=dest),base_url="http://127.0.0.1",client=("127.0.0.1",40022)) as c:

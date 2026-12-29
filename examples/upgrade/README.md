@@ -1,4 +1,4 @@
-# ShipReady 升级合成样例（QA）
+# VerityGate 升级合成样例（QA）
 
 目录 `A/`、`B/`、`C/` 分别为独立多文件静态快照，入口 `index.html`。CSS 与 ES modules 以相对路径加载，需同源静态预览（不能把模块转为内联或按文件 URL 推断运行）。实际导入与验收中的各文件名和内容仅是样例，不允许作为平台逻辑分支。`requirements.md` 提供需求和独立预期。
 

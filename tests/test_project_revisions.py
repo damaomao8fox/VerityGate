@@ -14,10 +14,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
-from shipready import projects
-from shipready.db import RunStore
-from shipready.projects import AddProjectRevision, CreateProject, ProjectRevisionConflict, ProjectStore, ProjectWriteError
+from veritygate.api import create_app
+from veritygate import projects
+from veritygate.db import RunStore
+from veritygate.projects import AddProjectRevision, CreateProject, ProjectRevisionConflict, ProjectStore, ProjectWriteError
 
 CHECKS = [
     {"id": "status", "title": "Status", "type": "text_contains",

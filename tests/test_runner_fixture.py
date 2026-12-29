@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from shipready.runner import fixture_revision, run_fixture
+from veritygate.runner import fixture_revision, run_fixture
 
 
 EXPECTED = {
@@ -28,7 +28,7 @@ class FixtureRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(good, fixture_revision("faulty"))
         with tempfile.TemporaryDirectory() as parent:
             template = Path(parent) / "fixture.html"
-            with patch("shipready.runner._FIXTURE_HTML", template):
+            with patch("veritygate.runner._FIXTURE_HTML", template):
                 template.write_bytes(b"<p>Hello</p>\n")
                 lf = fixture_revision("good")
                 template.write_bytes(b"<p>Hello</p>\r\n")
@@ -50,7 +50,7 @@ class FixtureRunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_browser_explicitly_blocks_not_passes(self):
         with tempfile.TemporaryDirectory() as parent:
             root = Path(parent)
-            with patch.dict(os.environ, {"SHIPREADY_CHROMIUM_EXECUTABLE": str(root / "not-installed")}):
+            with patch.dict(os.environ, {"VERITYGATE_CHROMIUM_EXECUTABLE": str(root / "not-installed")}):
                 cases = await run_fixture("good", root / "evidence")
             self.assertEqual({case["id"] for case in cases}, set(EXPECTED))
             self.assertEqual({case["status"] for case in cases}, {"BLOCKED"})
@@ -64,7 +64,7 @@ class FixtureRunnerTests(unittest.IsolatedAsyncioTestCase):
                     cases = await run_fixture(fixture, evidence)
                     if fixture == "good" and cases and all(case["status"] == "BLOCKED" for case in cases):
                         why = cases[0]["actual"]
-                        if os.environ.get("SHIPREADY_REQUIRE_BROWSER") == "1":
+                        if os.environ.get("VERITYGATE_REQUIRE_BROWSER") == "1":
                             self.fail(f"Release evidence requires a working browser: {why}")
                         self.skipTest(f"Install Chromium to run browser checks: {why}")
                     actual = {case["id"]: case["status"] for case in cases}

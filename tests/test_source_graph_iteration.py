@@ -21,10 +21,10 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 import uvicorn
 
-from shipready.api import create_app
-from shipready.source_graph import build_dependency_graph
-from shipready.source_index import build_source_index
-from shipready.v2_common import request_scope
+from veritygate.api import create_app
+from veritygate.source_graph import build_dependency_graph
+from veritygate.source_index import build_source_index
+from veritygate.v2_common import request_scope
 
 
 def sample_index(root, texts, revision="rev_test"):
@@ -138,7 +138,7 @@ class StaticSourceGraphTests(unittest.TestCase):
             self.assertTrue(graph.module_edges)
 
     def test_known_prefix_not_treated_as_local_path_and_static_run_no_http_attribution(self):
-        from shipready.impact import rank_candidates
+        from veritygate.impact import rank_candidates
         with TemporaryDirectory() as temp:
             idx, _ = sample_index(Path(temp), {
                 "main.py": (
@@ -227,7 +227,7 @@ class SourceGraphServiceAcceptance(unittest.TestCase):
 
     def test_real_http_source_diff_impact_and_out_of_scope_proof(self):
         with TemporaryDirectory() as temp, isolated_inventory_service() as host, patch.dict(os.environ, {
-                "SHIPREADY_DATA_DIR": temp, "SHIPREADY_LIVE_ENABLED": "0", "SHIPREADY_SOL_AGENT_ENABLED": "0"}):
+                "VERITYGATE_DATA_DIR": temp, "VERITYGATE_LIVE_ENABLED": "0", "VERITYGATE_SOL_AGENT_ENABLED": "0"}):
             location = Path(temp)
             with TestClient(create_app(data_dir=location)) as c:
                 def req(http_method, path, data=None, status=200):
@@ -293,7 +293,7 @@ class SourceGraphServiceAcceptance(unittest.TestCase):
                 if any(edge["relation"]=="http_contract_candidate" for edge in graph["edges"]):
                     self.assertTrue(any(edge["relation"]=="http_contract_candidate" for edge in impact["edges"]), impact)
 
-                from shipready import v2_runs
+                from veritygate import v2_runs
                 # Simulate a damaged local metadata record on the disposable
                 # test DB. Previously authenticated bytes cannot be rebound to
                 # a different pinned case rule or used for a new source claim.

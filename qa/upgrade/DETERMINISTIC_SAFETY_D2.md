@@ -24,11 +24,11 @@ The experimental C2 joint-diagnosis/patch candidate is **not released or merged*
 
 ## Reproduction
 
-Use an isolated `SHIPREADY_DATA_DIR`, enable the explicitly gated browser suites and select a trusted local Chromium executable. No real model is required for these automated checks.
+Use an isolated `VERITYGATE_DATA_DIR`, enable the explicitly gated browser suites and select a trusted local Chromium executable. No real model is required for these automated checks.
 
 ```text
 python -B -m unittest discover -s tests -p test_deterministic_advisory_safety.py -v
 python -B -m unittest discover -s tests -p test_v2_local_analysis.py -v
 python -B -m unittest discover -s tests -p test_upgrade_e2e.py -k G09 -v
 ```
-Set `SHIPREADY_D_REAL_BROWSER=1`, `SHIPREADY_REQUIRE_BROWSER=1`, `SHIPREADY_AI04_INTEGRATION=1`, `SHIPREADY_UPGRADE_QA=1` and `SHIPREADY_LIVE_ENABLED=0`.
+Set `VERITYGATE_D_REAL_BROWSER=1`, `VERITYGATE_REQUIRE_BROWSER=1`, `VERITYGATE_AI04_INTEGRATION=1`, `VERITYGATE_UPGRADE_QA=1` and `VERITYGATE_LIVE_ENABLED=0`.

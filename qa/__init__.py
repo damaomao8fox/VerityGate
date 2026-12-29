@@ -1,1 +1,1 @@
-"""Independent ShipReady qualification tools; not imported by the application."""
+"""Independent VerityGate qualification tools; not imported by the application."""

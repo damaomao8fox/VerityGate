@@ -22,12 +22,12 @@ onMounted(refresh)
 <template>
  <section class="v2-panel">
   <div class="v2-row v2-between"><h2>运行环境自检</h2><button class="button button-quiet" :disabled="busy" @click="refresh">{{busy?'检查中…':'刷新只读检查'}}</button></div>
-  <p class="v2-muted">只检查当前 ShipReady 实例，不执行导入的代码，不拨打模型服务、不启动浏览器，也不占用业务端口。</p>
+  <p class="v2-muted">只检查当前 VerityGate 实例，不执行导入的代码，不拨打模型服务、不启动浏览器，也不占用业务端口。</p>
   <p v-if="error" class="v2-error" role="alert">{{error}}</p>
   <div v-if="state"><p class="v2-muted">{{state.platform}} · {{formatDate(state.checked_at)}} · 仅只读检查</p>
    <div class="v2-list-row" v-for="item in state.checks" :key="item.check"><div><strong>{{names[item.check]||item.check}}</strong><small>{{reason[item.reason]||item.reason}} {{item.version||''}} {{item.checked!==undefined?'· '+item.checked+' 项':''}}</small><small v-if="item.failing?.length">缺失/不符：{{item.failing.join('、')}}</small></div><span class="badge" :data-tone="item.status==='PASS'?'pass':item.status==='BLOCKED'?'fail':'warn'">{{labels[item.status]||item.status}}</span></div>
   </div>
-  <p class="v2-muted">在终端明确启动实测：<code>python -m shipready.environment_check --probe --port 0</code>。使用隔离数据目录优先；浏览器必须保持安全沙箱，不会自动调用模型。</p>
+  <p class="v2-muted">在终端明确启动实测：<code>python -m veritygate.environment_check --probe --port 0</code>。使用隔离数据目录优先；浏览器必须保持安全沙箱，不会自动调用模型。</p>
  </section>
  <section class="v2-panel"><h2>模型运行模式</h2><p class="v2-muted">以下为本机配置及任务状态，不代表模型已完成真实调用；OFFLINE 模式仍可执行确定性验收。</p>
   <p v-if="modelError" class="v2-error" role="alert">{{modelError}}</p>

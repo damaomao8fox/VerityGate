@@ -72,7 +72,7 @@ def start_project(page, base: str, identifier: str) -> tuple[str, dict]:
 
 def exercise(base: str) -> None:
     errors: list[str] = []
-    chromium = os.environ.get("SHIPREADY_CHROMIUM_EXECUTABLE")
+    chromium = os.environ.get("VERITYGATE_CHROMIUM_EXECUTABLE")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             executable_path=chromium,
@@ -178,16 +178,16 @@ def exercise(base: str) -> None:
 def main() -> None:
     if not (ROOT / "frontend" / "dist" / "index.html").exists():
         raise SystemExit("Build frontend/dist first (npm --prefix frontend run build).")
-    with tempfile.TemporaryDirectory(prefix="shipready-ui-") as data_dir:
+    with tempfile.TemporaryDirectory(prefix="veritygate-ui-") as data_dir:
         with socket.socket() as socket_owner:
             socket_owner.bind(("127.0.0.1", 0))
             port = socket_owner.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
-        env = {**os.environ, "SHIPREADY_DATA_DIR": data_dir}
+        env = {**os.environ, "VERITYGATE_DATA_DIR": data_dir}
         log_path = Path(data_dir) / "server.log"
         with log_path.open("wb") as log:
             server = subprocess.Popen(
-                [sys.executable, "-m", "uvicorn", "shipready.api:app", "--host", "127.0.0.1", "--port", str(port)],
+                [sys.executable, "-m", "uvicorn", "veritygate.api:app", "--host", "127.0.0.1", "--port", str(port)],
                 cwd=ROOT,
                 env=env,
                 stdout=log,
@@ -212,7 +212,7 @@ def main() -> None:
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait()
-    print("ShipReady browser smoke passed.")
+    print("VerityGate browser smoke passed.")
 
 
 if __name__ == "__main__":

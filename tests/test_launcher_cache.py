@@ -7,10 +7,10 @@ from scripts import launch
 
 
 def test_frontend_cache_reuse_and_invalidation(tmp_path, monkeypatch):
-    root = tmp_path / "ShipReady 工作 台"
+    root = tmp_path / "VerityGate 工作 台"
     frontend = root / "frontend"
     dist = frontend / "dist"
-    marker = root / ".shipready_deps" / "workbench-build.json"
+    marker = root / ".veritygate_deps" / "workbench-build.json"
     marker.parent.mkdir(parents=True)
     for name in ("package.json", "package-lock.json", "index.html", "tsconfig.json", "vite.config.ts", "src/main.ts"):
         target = frontend / name
@@ -72,13 +72,13 @@ def test_reject_invalid_listening_port(raw: str):
 def test_bootstrap_config_reads_only_public_launcher_options(tmp_path, monkeypatch):
     env_path = tmp_path / "本地 .env"
     env_path.write_text(
-        'SHIPREADY_PORT=7890\nSHIPREADY_API_KEY=dummy-value-not-used\nPLAYWRIGHT_BROWSERS_PATH="cached 台"\n',
+        'VERITYGATE_PORT=7890\nVERITYGATE_API_KEY=dummy-value-not-used\nPLAYWRIGHT_BROWSERS_PATH="cached 台"\n',
         encoding="utf-8-sig",
     )
     monkeypatch.setattr(launch, "DOTENV", Path(env_path))
     for key in launch.CONFIG_NAMES:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("SHIPREADY_PORT", "8920")
-    monkeypatch.setenv("SHIPREADY_API_KEY", "dummy-value-not-used")
-    assert launch._local_config() == {"SHIPREADY_PORT": "8920", "PLAYWRIGHT_BROWSERS_PATH": "cached 台"}
-    assert "SHIPREADY_API_KEY" not in launch._safe_install_env()
+    monkeypatch.setenv("VERITYGATE_PORT", "8920")
+    monkeypatch.setenv("VERITYGATE_API_KEY", "dummy-value-not-used")
+    assert launch._local_config() == {"VERITYGATE_PORT": "8920", "PLAYWRIGHT_BROWSERS_PATH": "cached 台"}
+    assert "VERITYGATE_API_KEY" not in launch._safe_install_env()

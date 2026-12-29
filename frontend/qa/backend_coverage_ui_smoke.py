@@ -22,7 +22,7 @@ def fixture(port):
     # Import from repo without importing or executing an uploaded application.
     sys.path.insert(0,str(ROOT))
     from fastapi import FastAPI, Request, Response
-    from shipready.backend_trace_sdk import BackendTraceMiddleware, DEFAULT_GENERIC_SPANS, span
+    from veritygate.backend_trace_sdk import BackendTraceMiddleware, DEFAULT_GENERIC_SPANS, span
     import uvicorn
     app=FastAPI()
     app.add_middleware(BackendTraceMiddleware,allowed_spans={**DEFAULT_GENERIC_SPANS,"orders.lookup":"service"})
@@ -49,7 +49,7 @@ def fixture(port):
         return {"ok":True}
     @plain.get("/bad")
     async def bad(request:Request):
-        return Response(content="synthetic",headers={"X-ShipReady-Trace":"invalid!"} if request.headers.get("X-ShipReady-Trace-Request") else {})
+        return Response(content="synthetic",headers={"X-VerityGate-Trace":"invalid!"} if request.headers.get("X-VerityGate-Trace-Request") else {})
     @plain.get("/audit")
     async def get_audit():
         return {"records":audit}
@@ -57,7 +57,7 @@ def fixture(port):
         if scope["type"]=="http":
             path=scope["path"]
             if path!="/audit":
-                audit.append({"path":path,"correlation_present":any(k.lower()==b"x-shipready-trace-request" for k,_ in scope.get("headers",[]))})
+                audit.append({"path":path,"correlation_present":any(k.lower()==b"x-veritygate-trace-request" for k,_ in scope.get("headers",[]))})
             target=plain if path in ("/missing","/bad","/audit") else app
         else:
             target=app
@@ -122,7 +122,7 @@ def run_ui(page,base,count):
 def exercise(base,host):
     errors=[]
     with sync_playwright() as pw:
-        browser=pw.chromium.launch(executable_path=os.environ["SHIPREADY_CHROMIUM_EXECUTABLE"],chromium_sandbox=True,args=["--disable-dev-shm-usage"])
+        browser=pw.chromium.launch(executable_path=os.environ["VERITYGATE_CHROMIUM_EXECUTABLE"],chromium_sandbox=True,args=["--disable-dev-shm-usage"])
         page=browser.new_page(viewport={"width":1440,"height":900})
         page.on("pageerror",lambda e:errors.append(str(e)))
         try:
@@ -300,15 +300,15 @@ def wait_ready(url):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="shipready-backend-ui-") as data:
+    with tempfile.TemporaryDirectory(prefix="veritygate-backend-ui-") as data:
         server_port,fixture_port=port(),port()
         base,host=f"http://127.0.0.1:{server_port}",f"http://127.0.0.1:{fixture_port}"
-        env={**os.environ,"SHIPREADY_DATA_DIR":data,"SHIPREADY_REQUIRE_BROWSER":"1","PYTHONDONTWRITEBYTECODE":"1","SHIPREADY_API_BASE_URL":"","SHIPREADY_API_KEY":"","SHIPREADY_MODEL":"","SHIPREADY_SOL_AGENT_ENABLED":"0"}
+        env={**os.environ,"VERITYGATE_DATA_DIR":data,"VERITYGATE_REQUIRE_BROWSER":"1","PYTHONDONTWRITEBYTECODE":"1","VERITYGATE_API_BASE_URL":"","VERITYGATE_API_KEY":"","VERITYGATE_MODEL":"","VERITYGATE_SOL_AGENT_ENABLED":"0"}
         processes=[]
         with (Path(data)/"servers.log").open("wb") as log:
             try:
                 processes.append(subprocess.Popen([sys.executable,__file__,"--fixture",str(fixture_port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT))
-                processes.append(subprocess.Popen([sys.executable,"-m","uvicorn","shipready.api:app","--host","127.0.0.1","--port",str(server_port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT))
+                processes.append(subprocess.Popen([sys.executable,"-m","uvicorn","veritygate.api:app","--host","127.0.0.1","--port",str(server_port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT))
                 wait_ready(base+"/api/health");wait_ready(host+"/audit")
                 exercise(base,host)
             finally:

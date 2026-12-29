@@ -17,8 +17,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
-from shipready import v2_execution
+from veritygate.api import create_app
+from veritygate import v2_execution
 
 
 async def simulated_failure(revision, cases, run_id, directory, publish):
@@ -41,10 +41,10 @@ class SourceApiTests(unittest.TestCase):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.data = Path(self.temp.name)
-        self.env = patch.dict(os.environ, {"SHIPREADY_DATA_DIR":str(self.data),"SHIPREADY_LIVE_ENABLED":"0"})
+        self.env = patch.dict(os.environ, {"VERITYGATE_DATA_DIR":str(self.data),"VERITYGATE_LIVE_ENABLED":"0"})
         self.env.start()
         self.addCleanup(self.env.stop)
-        self.patcher = patch("shipready.v2_execution.execute_cases", simulated_failure)
+        self.patcher = patch("veritygate.v2_execution.execute_cases", simulated_failure)
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
         self.client = TestClient(create_app(data_dir=self.data))
@@ -117,7 +117,7 @@ class SourceApiTests(unittest.TestCase):
         self.assertNotIn(case["case_id"],retired["recommended_case_versions"])
         self.assertTrue(any("已退役" in reason for reason in retired["unknowns"]))
         evidence=run["evidence"][0]["evidence_id"]
-        from shipready.v2_runs import verified_evidence_path
+        from veritygate.v2_runs import verified_evidence_path
         path=verified_evidence_path(rid,evidence)
         path.unlink()  # disposable, test-only simulation of lost evidence
         after=self.req("GET",f"/runs/{rid}/source")

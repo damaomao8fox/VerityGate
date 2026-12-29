@@ -16,7 +16,7 @@ frontend/*.tsbuildinfo
 .playwright/
 .DS_Store
 
-.shipready_deps/
+.veritygate_deps/
 
 # Local upgrade/migration material, never publish
 _SNAPSHOT_MANIFEST.json

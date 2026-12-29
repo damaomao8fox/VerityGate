@@ -11,7 +11,7 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
-    SHIPREADY_DATA_DIR=/app/var/shipready
+    VERITYGATE_DATA_DIR=/app/var/veritygate
 WORKDIR /app
 COPY requirements.lock ./
 RUN apt-get update \
@@ -19,14 +19,14 @@ RUN apt-get update \
     && pip install --no-cache-dir -r requirements.lock \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 shipready \
-    && useradd --create-home --uid 10001 --gid 10001 shipready \
-    && install -d -m 0700 -o shipready -g shipready /app/var/shipready \
-    && install -m 0600 -o shipready -g shipready /dev/null /app/var/shipready/.volume-root
-COPY shipready/ ./shipready/
+    && groupadd --gid 10001 veritygate \
+    && useradd --create-home --uid 10001 --gid 10001 veritygate \
+    && install -d -m 0700 -o veritygate -g veritygate /app/var/veritygate \
+    && install -m 0600 -o veritygate -g veritygate /dev/null /app/var/veritygate/.volume-root
+COPY veritygate/ ./veritygate/
 COPY --from=frontend-build /ui/dist ./frontend/dist
 USER 10001:10001
 EXPOSE 7860
 HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=12 \
     CMD ["python", "-c", "import json, urllib.request as u; p = u.build_opener(u.ProxyHandler({})); a = p.open('http://127.0.0.1:7860/api/health', timeout=2); w = p.open('http://127.0.0.1:7860/', timeout=2); raise SystemExit(not (json.load(a).get('status') == 'ok' and w.headers.get_content_type() == 'text/html'))"]
-CMD ["python","-m","uvicorn","shipready.api:app","--host","0.0.0.0","--port","7860","--workers","1"]
+CMD ["python","-m","uvicorn","veritygate.api:app","--host","0.0.0.0","--port","7860","--workers","1"]

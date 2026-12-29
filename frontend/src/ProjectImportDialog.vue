@@ -199,8 +199,8 @@ async function submit() {
       </div>
       <div class="sample-actions">
         <button v-if="!targetProject" class="button button-quiet" type="button" :disabled="pending" @click="loadExample"><Icon name="box" :size="14"/> 填入离线笔记示例</button>
-        <button class="button button-quiet" type="button" @click="downloadExample(htmlSample, 'shipready-example.html')"><Icon name="download" :size="14"/> 示例 HTML</button>
-        <button class="button button-quiet" type="button" @click="downloadExample(checksSample, 'shipready-checks.json')"><Icon name="download" :size="14"/> 示例 JSON</button>
+        <button class="button button-quiet" type="button" @click="downloadExample(htmlSample, 'veritygate-example.html')"><Icon name="download" :size="14"/> 示例 HTML</button>
+        <button class="button button-quiet" type="button" @click="downloadExample(checksSample, 'veritygate-checks.json')"><Icon name="download" :size="14"/> 示例 JSON</button>
       </div>
       <details class="manifest-example">
         <summary><Icon name="info" :size="15"/> 查看清单格式和示例</summary>

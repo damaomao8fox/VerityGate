@@ -11,8 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from shipready.source_index import build_source_index
-from shipready.runtime_links import build_trace_links, _path, _pattern, _matches
+from veritygate.source_index import build_source_index
+from veritygate.runtime_links import build_trace_links, _path, _pattern, _matches
 
 
 class RuntimeLinkTests(unittest.TestCase):

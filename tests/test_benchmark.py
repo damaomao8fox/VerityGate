@@ -1,4 +1,4 @@
-"""Test the oracle and reader independently of the ShipReady modules."""
+"""Test the oracle and reader independently of the VerityGate modules."""
 
 import json
 import struct

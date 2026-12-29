@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse,hashlib,json,os,shutil,subprocess,sys
 from pathlib import Path
 from fastapi.testclient import TestClient
-from shipready.api import create_app
+from veritygate.api import create_app
 from qa.backend_runtime.harness import MODELS_OFF, evidence_root, run_service, coverage_api
 from qa.runtime.harness import req,assert_evidence
 
@@ -14,7 +14,7 @@ PREVIOUS_CODE = r'''
 import os,json,sys
 from pathlib import Path
 from fastapi.testclient import TestClient
-from shipready.api import create_app
+from veritygate.api import create_app
 from qa.runtime.harness import req,case,run,service_meta,assert_evidence
 path=Path(sys.argv[1]);host=sys.argv[2]
 with TestClient(create_app(data_dir=path)) as c:
@@ -37,13 +37,13 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--previous-source",type=Path,required=True)
     prev=parser.parse_args().previous_source.resolve()
-    assert (prev/"shipready"/"api.py").is_file() and (prev/"qa"/"runtime"/"harness.py").is_file()
-    assert not (prev/"shipready"/"backend_trace_sdk.py").exists(),"Previous source is not from before backend spans"
+    assert (prev/"veritygate"/"api.py").is_file() and (prev/"qa"/"runtime"/"harness.py").is_file()
+    assert not (prev/"veritygate"/"backend_trace_sdk.py").exists(),"Previous source is not from before backend spans"
     root,cleanup=evidence_root()
     original=root/"legacy-data"
     try:
         with run_service("bare",root/"legacy-service","A") as host:
-            env={**os.environ,**MODELS_OFF,"PYTHONPATH":str(prev),"SHIPREADY_DATA_DIR":str(original)}
+            env={**os.environ,**MODELS_OFF,"PYTHONPATH":str(prev),"VERITYGATE_DATA_DIR":str(original)}
             proc=subprocess.run([sys.executable,"-B","-c",PREVIOUS_CODE,str(original),host],
                                 cwd=prev,env=env,capture_output=True,text=True,timeout=90)
             assert proc.returncode==0,(proc.stdout,proc.stderr)

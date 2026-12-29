@@ -1,4 +1,4 @@
-# ShipReady v2 独立验收结果
+# VerityGate v2 独立验收结果
 
 **2026-12-26 · 06 独立 QA**。升级项目的 Windows 原版基线先实测，后经用户授权迁至云开发机继续验收。所有增量测试使用独立临时数据目录、合成项目和回环模拟服务，没有读取或改写正式 `var`、`.env`、用户历史记录或原始测试工程。未调用真实千问、未下载或替换任何模型。Chromium 使用真实沙箱（`chromium_sandbox=True`），不以关闭沙箱换取通过。
 
@@ -9,10 +9,10 @@
 Linux/云端（将路径变量指向本机实际已安装浏览器；独立工作区和数据目录）：
 
 ```bash
-export PYTHONDONTWRITEBYTECODE=1 SHIPREADY_REQUIRE_BROWSER=1
-export SHIPREADY_UPGRADE_QA=1 SHIPREADY_AI04_INTEGRATION=1
-export SHIPREADY_CHROMIUM_EXECUTABLE=/path/to/sandbox-capable/chromium
-export SHIPREADY_DATA_DIR=$(mktemp -d)
+export PYTHONDONTWRITEBYTECODE=1 VERITYGATE_REQUIRE_BROWSER=1
+export VERITYGATE_UPGRADE_QA=1 VERITYGATE_AI04_INTEGRATION=1
+export VERITYGATE_CHROMIUM_EXECUTABLE=/path/to/sandbox-capable/chromium
+export VERITYGATE_DATA_DIR=$(mktemp -d)
 python -B -m pytest -q -p no:cacheprovider
 ```
 

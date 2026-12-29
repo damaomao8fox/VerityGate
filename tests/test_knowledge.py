@@ -7,7 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from shipready.knowledge import search_requirements
+from veritygate.knowledge import search_requirements
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,7 +29,7 @@ class RetrievalTest(unittest.TestCase):
                     first = hits[0]
                     self.assertEqual(requirement, first["requirement_id"])
                     self.assertEqual(f"knowledge_data/{fixture}.md", first["source"])
-                    lines = (ROOT / "shipready" / first["source"]).read_text(encoding="utf-8").splitlines()
+                    lines = (ROOT / "veritygate" / first["source"]).read_text(encoding="utf-8").splitlines()
                     self.assertEqual(first["text"], "\n".join(lines[first["start_line"] - 1:first["end_line"]]))
                     self.assertEqual(hits, search_requirements(fixture, query))
 
@@ -60,7 +60,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
-        parameters = StdioServerParameters(command=sys.executable, args=["-m", "shipready.mcp_server"], cwd=ROOT)
+        parameters = StdioServerParameters(command=sys.executable, args=["-m", "veritygate.mcp_server"], cwd=ROOT)
         async with asyncio.timeout(12), stdio_client(parameters) as (rx, tx), ClientSession(rx, tx) as session:
             await session.initialize()
             listing = await session.list_tools()

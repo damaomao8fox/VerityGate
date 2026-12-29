@@ -1,5 +1,5 @@
 services:
-  shipready:
+  veritygate:
     build: .
     init: true
     shm_size: 1gb
@@ -9,16 +9,16 @@ services:
       - no-new-privileges:true
       - seccomp=./docker/chromium-seccomp.json
     ports:
-      - "127.0.0.1:${SHIPREADY_HOST_PORT:-7860}:7860"
+      - "127.0.0.1:${VERITYGATE_HOST_PORT:-7860}:7860"
     volumes:
-      - shipready-data:/app/var/shipready
+      - veritygate-data:/app/var/veritygate
     environment:
       # Use the mounted state and the browser installed in the image, not host paths.
-      SHIPREADY_DATA_DIR: /app/var/shipready
+      VERITYGATE_DATA_DIR: /app/var/veritygate
       PLAYWRIGHT_BROWSERS_PATH: /opt/pw-browsers
-      SHIPREADY_CHROMIUM_EXECUTABLE: ""
+      VERITYGATE_CHROMIUM_EXECUTABLE: ""
     env_file:
       - path: .env
         required: false
 volumes:
-  shipready-data: {}
+  veritygate-data: {}

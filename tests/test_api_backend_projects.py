@@ -12,8 +12,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
-from shipready.projects import MAX_HTML_BYTES, MAX_PAYLOAD_BYTES
+from veritygate.api import create_app
+from veritygate.projects import MAX_HTML_BYTES, MAX_PAYLOAD_BYTES
 
 
 class ProjectApiTests(unittest.TestCase):

@@ -5,12 +5,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import uvicorn
 from playwright.async_api import async_playwright, expect
-from shipready.api import create_app
+from veritygate.api import create_app
 from qa.upgrade.scenarios import PUBLIC, files, case_definitions
 
 async def validate(out: Path):
-    data=Path(tempfile.mkdtemp(prefix="shipready-qa-ui-data-"))
-    os.environ["SHIPREADY_DATA_DIR"]=str(data); os.environ["SHIPREADY_LIVE_ENABLED"]="0"
+    data=Path(tempfile.mkdtemp(prefix="veritygate-qa-ui-data-"))
+    os.environ["VERITYGATE_DATA_DIR"]=str(data); os.environ["VERITYGATE_LIVE_ENABLED"]="0"
     out.mkdir(parents=True,exist_ok=False)
     sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM); sock.bind(("127.0.0.1",0)); sock.listen(128)
     port=sock.getsockname()[1]; origin=f"http://127.0.0.1:{port}"
@@ -24,7 +24,7 @@ async def validate(out: Path):
         results.append({"step":name,"status":"PASS",**fields}); print(name,fields,flush=True)
     try:
         async with async_playwright() as pw:
-            browser=await pw.chromium.launch(executable_path=os.environ["SHIPREADY_CHROMIUM_EXECUTABLE"],chromium_sandbox=True)
+            browser=await pw.chromium.launch(executable_path=os.environ["VERITYGATE_CHROMIUM_EXECUTABLE"],chromium_sandbox=True)
             ctx=await browser.new_context(viewport=viewport,accept_downloads=True)
             async def route(r):
                 u=urlsplit(r.request.url)

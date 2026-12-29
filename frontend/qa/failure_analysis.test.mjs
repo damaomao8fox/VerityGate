@@ -9,7 +9,7 @@ import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const frontend = fileURLToPath(new URL('../', import.meta.url))
-const temp = mkdtempSync(join(tmpdir(), 'shipready-failure-analysis-'))
+const temp = mkdtempSync(join(tmpdir(), 'veritygate-failure-analysis-'))
 let analysis
 try {
   execFileSync(process.execPath, [

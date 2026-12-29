@@ -10,11 +10,11 @@ import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from shipready.api import create_app
-from shipready.v2_cases import validate_draft
-from shipready.v2_runs import create_run, cancel_run, get_run, recover_interrupted_runs, shutdown_runs
-from shipready.v2_common import request_scope
-from shipready.v2_execution import _money_cents
+from veritygate.api import create_app
+from veritygate.v2_cases import validate_draft
+from veritygate.v2_runs import create_run, cancel_run, get_run, recover_interrupted_runs, shutdown_runs
+from veritygate.v2_common import request_scope
+from veritygate.v2_execution import _money_cents
 
 HTML = """<!doctype html><meta charset=utf-8><link rel=stylesheet href=styles/main.css><body>
 <main><div data-testid="money"></div><label>Name<input data-testid="entry"></label>
@@ -99,7 +99,7 @@ class V2Tests(unittest.TestCase):
         e=self.case(p,title="CSV",steps=[{"action":"download","target":{"test_id":"export"}}],
                      assertions=[{"kind":"csv_header","expected":["Name","Qty"]},{"kind":"csv_rows","expected":[["item","2"]]}])
         good=self.run_project(p,[c,d,e])
-        if good["status"]=="BLOCKED" and os.environ.get("SHIPREADY_REQUIRE_BROWSER")!="1":
+        if good["status"]=="BLOCKED" and os.environ.get("VERITYGATE_REQUIRE_BROWSER")!="1":
             self.skipTest(str(good["cases"]))
         self.assertEqual(good["status"],"PASS",good)
         r=self.client.post(f"/api/v2/projects/{p['project_id']}/revisions",json={"name":"02 synthetic","mode":"static",
@@ -205,7 +205,7 @@ class V2Tests(unittest.TestCase):
                         assertions=[{"kind":"money_cents","target":{"test_id":"display"},"expected":5500},
                                     {"kind":"api_field","field":"total_cents","expected":5500}])
             record=self.run_project(p,[c])
-            if record["status"]=="BLOCKED" and os.environ.get("SHIPREADY_REQUIRE_BROWSER")!="1":
+            if record["status"]=="BLOCKED" and os.environ.get("VERITYGATE_REQUIRE_BROWSER")!="1":
                 self.skipTest(str(record["cases"]))
             self.assertEqual(record["status"],"FAIL",record)
             actual=[o for o in record["observations"] if o["kind"] in {"money_cents","api_field"}]

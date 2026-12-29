@@ -10,23 +10,23 @@ v0.1 支持内置的两个 **Dispatch Desk** 合成订单工作台版本：`good
 
 Python 环境安装项目依赖后运行 `python -m playwright install chromium`。
 若浏览器由开发者自行安装，也可令本机进程的
-`SHIPREADY_CHROMIUM_EXECUTABLE` 指向可信 Chromium/Chrome 可执行文件的**绝对路径**。
+`VERITYGATE_CHROMIUM_EXECUTABLE` 指向可信 Chromium/Chrome 可执行文件的**绝对路径**。
 这个选项不出现在运行 API 或模型工具中。无可用浏览器时各用例显示 `BLOCKED`。
 
 运行独立浏览器验收：
 
 ```sh
-SHIPREADY_REQUIRE_BROWSER=1 python -m unittest discover -s tests -p 'test_runner*.py'
+VERITYGATE_REQUIRE_BROWSER=1 python -m unittest discover -s tests -p 'test_runner*.py'
 ```
 
 Windows PowerShell：
 
 ```powershell
-$env:SHIPREADY_REQUIRE_BROWSER = "1"
+$env:VERITYGATE_REQUIRE_BROWSER = "1"
 python -m unittest discover -s tests -p 'test_runner*.py'
 ```
 
-未设置 `SHIPREADY_REQUIRE_BROWSER=1` 时，如果没有浏览器，真实浏览器用例会明确跳过，
+未设置 `VERITYGATE_REQUIRE_BROWSER=1` 时，如果没有浏览器，真实浏览器用例会明确跳过，
 不会形成发布验收结论。
 
 ## 验收标准
@@ -42,7 +42,7 @@ python -m unittest discover -s tests -p 'test_runner*.py'
 | `mobile_layout` | 390×844 触屏视口下，无横向溢出且导出按钮完整显示 |
 
 每项使用新的临时 Chromium context。路由仅由 Playwright 在本地满足一个
-固定的 `https://dispatch.shipready.invalid/` 主文档请求；所有其他请求主动中止，并
+固定的 `https://dispatch.veritygate.invalid/` 主文档请求；所有其他请求主动中止，并
 且屏蔽 Service Worker 和外部连接。这个隔离仅为可信、内置 fixture 的浏览器会话
 服务，不等价于操作系统级沙箱。运行时没有任意网络、Shell、自动探索或模型执行工具。
 

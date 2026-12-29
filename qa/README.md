@@ -1,4 +1,4 @@
-# ShipReady 独立验收
+# VerityGate 独立验收
 
 `truth.json` 由 QA 单独维护，不从运行时实现或报告推导。执行 Python 脚本不会修改应用源码；只会在指定的**本机临时服务**中新建验收记录。不要对共享或开启真实模型调用的实例运行带 `--check-unconfigured-live` 的命令。首次运行使用项目 README 的启动步骤，确保服务绑定 `127.0.0.1` 且使用独立的数据目录。
 
@@ -15,7 +15,7 @@ python -m qa.benchmark --port 7860 --repeats 2 --out qa-v0.1-local.json
 python -m qa.ui_smoke --port 7860 --artifacts workbench-smoke
 ```
 
-它实际从界面建两次运行、检查截图预览和事件流、从两个链接打开或下载报告、切换历史和检查 390×844 布局。可在安装 Playwright Chromium 后直接运行，或设 `SHIPREADY_CHROMIUM_EXECUTABLE` 指向用于本地测试的 Chromium。浏览器会阻止访问该临时工作台以外的请求。截图输出目录不能覆盖现有目录；输出为本机验证记录，不是产品输入。
+它实际从界面建两次运行、检查截图预览和事件流、从两个链接打开或下载报告、切换历史和检查 390×844 布局。可在安装 Playwright Chromium 后直接运行，或设 `VERITYGATE_CHROMIUM_EXECUTABLE` 指向用于本地测试的 Chromium。浏览器会阻止访问该临时工作台以外的请求。截图输出目录不能覆盖现有目录；输出为本机验证记录，不是产品输入。
 
 ## 发布前复核
 

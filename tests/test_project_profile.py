@@ -15,11 +15,11 @@ import zipfile
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from shipready import project_profile as profiler
-from shipready import v2_projects as projects
-from shipready import v2_project_profile as api
-from shipready.api import create_app
-from shipready.v2_common import request_scope
+from veritygate import project_profile as profiler
+from veritygate import v2_projects as projects
+from veritygate import v2_project_profile as api
+from veritygate.api import create_app
+from veritygate.v2_common import request_scope
 
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -40,7 +40,7 @@ def zip_b64(contents):
 
 class ProjectProfileTests(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory(prefix="shipready-profile-tests-")
+        tmp = TemporaryDirectory(prefix="veritygate-profile-tests-")
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         scope = request_scope(self.dir)
@@ -262,7 +262,7 @@ module.exports=router
     def test_missing_parser_is_not_evidence_of_absent_js(self):
         m=self.import_({"package.json":'{"dependencies":{"express":"4"}}',
                         "app.js":"const app=require('express')(); app.get('/ready',()=>{})"})
-        with patch("shipready._profile_web.shutil.which", return_value=None):
+        with patch("veritygate._profile_web.shutil.which", return_value=None):
             p=self.profile(m)
         self.assertEqual(p["status"],"PARTIAL")
         self.assertIn("express",p["stacks"])

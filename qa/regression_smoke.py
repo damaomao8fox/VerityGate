@@ -80,7 +80,7 @@ def injected_edges(screenshot: bytes) -> dict:
     image is used as a stable sample evidence payload, not as a new browser run.
     """
     from fastapi.testclient import TestClient
-    from shipready.api import create_app
+    from veritygate.api import create_app
 
     samples = iter((
         ('Original acceptance rule', 'REQ-QA-1', 'PASS'),
@@ -120,7 +120,7 @@ def injected_edges(screenshot: bytes) -> dict:
         verify_comparison(result, before['id'], after['id'], {'qa_assertion': 'INCOMPARABLE'}, reason)
         return result
 
-    with TemporaryDirectory(prefix='shipready-qa-compare-edges-') as work:
+    with TemporaryDirectory(prefix='veritygate-qa-compare-edges-') as work:
         data = Path(work)
         with TestClient(create_app(data_dir=data, verifier=fixture_verifier)) as client:
             baseline, criterion, requirement, invalidated = (run(client) for _ in range(4))

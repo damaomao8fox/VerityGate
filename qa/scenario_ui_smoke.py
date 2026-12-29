@@ -20,7 +20,7 @@ import uvicorn
 from fastapi import FastAPI
 from playwright.async_api import async_playwright, expect
 
-from shipready.api import create_app
+from veritygate.api import create_app
 
 
 @contextmanager
@@ -61,7 +61,7 @@ def register(c, target):
     inv=req(c,"POST",scope+"/api-inventory",{"revision":project["revision"],"document":"Synthetic service method ledger",
             "endpoints":[{"method":"GET","path_template":"/fixture/count"}]})
     req(c,"POST",scope+f"/api-inventory/{inv['inventory_id']}/approve",{"version":1})
-    oracle={"schema":"shipready.scenario-oracle/v1","plans":[{"name":"合成计数","steps":[
+    oracle={"schema":"veritygate.scenario-oracle/v1","plans":[{"name":"合成计数","steps":[
         {"action":"api","method":"GET","path":"/fixture/count"}],
         "assertions":[{"kind":"api_field","field":"result","expected_from":"count"}],
         "vectors":[{"name":"固定回合","category":"NORMAL","expected":{"count":4}}]}]}
@@ -74,8 +74,8 @@ def register(c, target):
 
 async def ui(origin, seen):
     async with async_playwright() as p:
-        binary=os.environ.get("SHIPREADY_CHROMIUM_EXECUTABLE")
-        # This browser operates the trusted ShipReady UI, not imported source.
+        binary=os.environ.get("VERITYGATE_CHROMIUM_EXECUTABLE")
+        # This browser operates the trusted VerityGate UI, not imported source.
         # The execution sandbox and its denying proxy remain unchanged.
         browser=await p.chromium.launch(chromium_sandbox=True, headless=True,
             args=["--disable-background-networking"], **({"executable_path":binary} if binary else {}))
@@ -134,7 +134,7 @@ def main():
     def count():
         seen.append("/fixture/count")
         return {"result":4}
-    with tempfile.TemporaryDirectory(prefix="shipready-scenario-ui-") as temp, live(target) as dst:
+    with tempfile.TemporaryDirectory(prefix="veritygate-scenario-ui-") as temp, live(target) as dst:
         with live(create_app(data_dir=Path(temp))) as origin, httpx.Client(base_url=origin,trust_env=False,timeout=8) as c:
             project=register(c,dst)
             asyncio.run(ui(origin,seen))

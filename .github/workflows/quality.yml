@@ -9,8 +9,8 @@ concurrency:
   group: release-qualification-${{ github.ref }}
   cancel-in-progress: true
 env:
-  SHIPREADY_LIVE_ENABLED: '0'
-  SHIPREADY_REQUIRE_BROWSER: '1'
+  VERITYGATE_LIVE_ENABLED: '0'
+  VERITYGATE_REQUIRE_BROWSER: '1'
 
 jobs:
   unit:
@@ -48,7 +48,7 @@ jobs:
       - name: Replay real browser evidence after upgrade and backup restore
         run: >-
           python -m qa.upgrade_restore_smoke
-          --candidate-version "$(python -c 'from shipready import __version__; print(__version__)')"
+          --candidate-version "$(python -c 'from veritygate import __version__; print(__version__)')"
           --output qa-upgrade.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from shipready import v2_agent_analysis as agent, v2_analysis as api, local_analysis as la, sol
-from shipready.v2_common import connect
+from veritygate import v2_agent_analysis as agent, v2_analysis as api, local_analysis as la, sol
+from veritygate.v2_common import connect
 
 BASE="/api/v2/analysis/agent"
 MODEL="gpt-6.2-sol"
@@ -23,7 +23,7 @@ ANSWER={"rules":[{"passage_ids":["P1"],"condition":"","action":"保存","expecte
 class WorkOrders(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
-        env=patch.dict(os.environ,{"SHIPREADY_DATA_DIR":tmp.name,"SHIPREADY_SOL_AGENT_ENABLED":"1"})
+        env=patch.dict(os.environ,{"VERITYGATE_DATA_DIR":tmp.name,"VERITYGATE_SOL_AGENT_ENABLED":"1"})
         env.start();self.addCleanup(env.stop)
         projects=patch.object(api,"_project",side_effect=lambda p,r=None:{"project_id":p,"revision":r or "rev1","content_digest":"same"})
         projects.start();self.addCleanup(projects.stop)
@@ -59,7 +59,7 @@ class WorkOrders(unittest.TestCase):
             self.call("PUT",self.auth,{"authorized":True})
             self.call("POST",BASE+"/jobs",self.req,403)
             self.call("POST",BASE+"/jobs",{**self.req,"cloud_consent":False,"preview_digest":pre["preview_digest"]},403)
-            with patch.dict(os.environ,{"SHIPREADY_SOL_AGENT_ENABLED":"0"}):
+            with patch.dict(os.environ,{"VERITYGATE_SOL_AGENT_ENABLED":"0"}):
                 self.call("POST",BASE+"/jobs",{**self.req,"preview_digest":pre["preview_digest"]},403)
             self.call("POST",BASE+"/jobs",{**self.req,"requirements":"scope changed","preview_digest":pre["preview_digest"]},409)
             self.call("POST",BASE+"/preview",self.req,403,headers={"Origin":"http://evil.example"})
@@ -129,14 +129,14 @@ class WorkOrders(unittest.TestCase):
         self.submit(j,c,status=409)
 
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_AI04_INTEGRATION")=="1","isolated real Chromium")
+@unittest.skipUnless(os.environ.get("VERITYGATE_AI04_INTEGRATION")=="1","isolated real Chromium")
 class BrowserWorkOrder(unittest.TestCase):
     def test_actual_failed_order_t3_and_stale_evidence(self):
-        from shipready.api import create_app
-        from shipready.v2_runs import verified_evidence_path
+        from veritygate.api import create_app
+        from veritygate.v2_runs import verified_evidence_path
         from qa.upgrade.scenarios import files,case_definitions
-        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"SHIPREADY_DATA_DIR":tmp,"SHIPREADY_SOL_AGENT_ENABLED":"1",
-                "SHIPREADY_REQUIRE_BROWSER":"1"}),TestClient(create_app(data_dir=Path(tmp)),base_url="http://127.0.0.1",
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{"VERITYGATE_DATA_DIR":tmp,"VERITYGATE_SOL_AGENT_ENABLED":"1",
+                "VERITYGATE_REQUIRE_BROWSER":"1"}),TestClient(create_app(data_dir=Path(tmp)),base_url="http://127.0.0.1",
                 client=("127.0.0.1",40000)) as client,patch.object(la,"request_local") as local,patch.object(sol,"request_sol") as cli:
             def req(method,path,body=None,status=200):
                 res=client.request(method,"/api/v2"+path,**({"json":body} if body is not None else {}))
@@ -226,18 +226,18 @@ class ReadonlyReport(unittest.TestCase):
         import sqlite3
         with tempfile.TemporaryDirectory() as temp:
             missing=Path(temp)/"not-created"
-            with patch.dict(os.environ,{"SHIPREADY_DATA_DIR":str(missing)}):
+            with patch.dict(os.environ,{"VERITYGATE_DATA_DIR":str(missing)}):
                 self.assertEqual(agent.list_agent_analysis_readonly("run_missing"),[])
                 self.assertFalse(missing.exists())
             dbpath=Path(temp)/"upgrade.sqlite3"
             with sqlite3.connect(dbpath) as db:db.execute("CREATE TABLE untouched(x)")
             before=dbpath.read_bytes()
-            with patch.dict(os.environ,{"SHIPREADY_DATA_DIR":temp}):
+            with patch.dict(os.environ,{"VERITYGATE_DATA_DIR":temp}):
                 self.assertEqual(agent.list_agent_analysis_readonly("run_missing"),[])
             self.assertEqual(dbpath.read_bytes(),before)
 
     def test_expiry_is_read_projection_and_capabilities_never_selected(self):
-        with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{"SHIPREADY_DATA_DIR":temp}):
+        with tempfile.TemporaryDirectory() as temp,patch.dict(os.environ,{"VERITYGATE_DATA_DIR":temp}):
             with agent._db() as db:
                 for jid,state,expiry in (("agentanalysis_expired","claimed",time.time()-1),("agentanalysis_alive","queued",time.time()+100)):
                     db.execute("""INSERT INTO v2_agent_analysis_jobs(job_id,project_id,revision,run_id,task,status,

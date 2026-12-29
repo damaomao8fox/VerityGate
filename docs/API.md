@@ -1,4 +1,4 @@
-# ShipReady · HTTP API
+# VerityGate · HTTP API
 
 本页保留原 /api 接口说明。多文件项目、版本化用例、独立分析与导出使用新增 /api/v2，详见 [v2 接口契约](upgrade/contracts.md) 和 [合成 JSON 请求](upgrade/contract-samples.json)。旧接口和历史记录不迁移、不删除。
 
@@ -65,7 +65,7 @@ non-streaming implementation, poll the detail endpoint until terminal.
 ## Run comparisons
 
 Comparison uses saved functional results, not another browser or model run.
-It does not update either saved report. Before comparing a case, ShipReady
+It does not update either saved report. Before comparing a case, VerityGate
 rechecks case-linked evidence against the run's stored byte length and
 SHA-256 manifest. Missing or altered evidence is excluded, not counted as a
 new regression. A comparable verdict needs intact screenshot evidence and
@@ -153,8 +153,8 @@ base, reload the history and check the intervening update before submitting
 again. To re-run old content, pass its digest to the run endpoint instead of
 re-uploading it.
 
-Snapshots remain private local files under `SHIPREADY_DATA_DIR/projects` (by
-default `var/shipready/projects`). The registry holds up to 200 projects and up
+Snapshots remain private local files under `VERITYGATE_DATA_DIR/projects` (by
+default `var/veritygate/projects`). The registry holds up to 200 projects and up
 to 20 snapshots per project including the original. Existing v0.3 snapshots
 become original revisions; new versions do not edit their content or earlier
 run reports. Keep test data synthetic and do not put credentials in HTML or

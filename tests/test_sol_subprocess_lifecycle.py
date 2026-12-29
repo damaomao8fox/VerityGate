@@ -12,7 +12,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from shipready import sol
+from veritygate import sol
 
 
 class SubprocessLifecycle(unittest.IsolatedAsyncioTestCase):
@@ -23,9 +23,9 @@ class SubprocessLifecycle(unittest.IsolatedAsyncioTestCase):
                                   payload=payload,collect_stdout=True)
 
     async def test_payload_and_environment_are_bounded_and_disjoint(self):
-        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,{"SHIPREADY_API_KEY":"synthetic-secret-mark"}):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,{"VERITYGATE_API_KEY":"synthetic-secret-mark"}):
             code,out,err=await self.run_script(
-                "import os,sys; print('absent' if 'SHIPREADY_API_KEY' not in os.environ else 'unexpected'); "
+                "import os,sys; print('absent' if 'VERITYGATE_API_KEY' not in os.environ else 'unexpected'); "
                 "print(sys.stdin.read())",d,payload=b"synthetic approved data")
         self.assertEqual(code,0)
         self.assertEqual(out.splitlines(),[b"absent",b"synthetic approved data"])
@@ -77,7 +77,7 @@ class SubprocessLifecycle(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(.02)
 
     async def test_login_check_reports_only_explicit_status_without_model_call(self):
-        config={"SHIPREADY_ENABLE_SOL":"1","SHIPREADY_CODEX_EXE":sys.executable}
+        config={"VERITYGATE_ENABLE_SOL":"1","VERITYGATE_CODEX_EXE":sys.executable}
         with patch.dict(os.environ,config),patch.object(sol,"_run_cli") as call:
             call.return_value=(0,b"",b"Logged in using ChatGPT\nsynthetic-account-omitted@example.invalid")
             result=await sol.login_status(sol.SolSettings.configured())
@@ -91,7 +91,7 @@ class SubprocessLifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def test_incompatible_parser_never_removes_isolation_flags_or_checks_login(self):
         from scripts.check_sol import check_status
-        config={"SHIPREADY_ENABLE_SOL":"1","SHIPREADY_CODEX_EXE":sys.executable}
+        config={"VERITYGATE_ENABLE_SOL":"1","VERITYGATE_CODEX_EXE":sys.executable}
         with patch.dict(os.environ,config),patch.object(sol,"_run_cli") as cli,patch.object(sol,"login_status") as login:
             cli.return_value=(2,b"",b"error: unexpected argument '--no-subagents' found. secret-path-omitted.")
             with redirect_stdout(io.StringIO()) as output:

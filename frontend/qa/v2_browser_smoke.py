@@ -1,8 +1,8 @@
 """Exercise the built v2 UI and genuine HTTP APIs with isolated synthetic data.
 
-Run with SHIPREADY_CHROMIUM_EXECUTABLE set to a sandbox-capable local executable:
+Run with VERITYGATE_CHROMIUM_EXECUTABLE set to a sandbox-capable local executable:
     python frontend/qa/v2_browser_smoke.py
-Optional SHIPREADY_UI_EVIDENCE_DIR stores screenshots of synthetic test data.
+Optional VERITYGATE_UI_EVIDENCE_DIR stores screenshots of synthetic test data.
 """
 from __future__ import annotations
 import os
@@ -21,7 +21,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples" / "upgrade"
-EVIDENCE = os.environ.get("SHIPREADY_UI_EVIDENCE_DIR")
+EVIDENCE = os.environ.get("VERITYGATE_UI_EVIDENCE_DIR")
 
 def screenshot(page, name):
     if EVIDENCE:
@@ -103,7 +103,7 @@ def execute(page, base, verdict):
 
 def exercise(base):
     errors=[]
-    executable=os.environ.get("SHIPREADY_CHROMIUM_EXECUTABLE")
+    executable=os.environ.get("VERITYGATE_CHROMIUM_EXECUTABLE")
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=executable,chromium_sandbox=True,args=["--disable-dev-shm-usage"])
         page=browser.new_page(viewport={"width":1440,"height":900})
@@ -235,14 +235,14 @@ def exercise(base):
             browser.close()
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="shipready-v2-ui-") as data_dir:
+    with tempfile.TemporaryDirectory(prefix="veritygate-v2-ui-") as data_dir:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0))
             port=sock.getsockname()[1]
         base=f"http://127.0.0.1:{port}"
-        env={**os.environ,"SHIPREADY_DATA_DIR":data_dir,"SHIPREADY_REQUIRE_BROWSER":"1","PYTHONDONTWRITEBYTECODE":"1", "SHIPREADY_API_BASE_URL":"", "SHIPREADY_API_KEY":"", "SHIPREADY_MODEL":""}
+        env={**os.environ,"VERITYGATE_DATA_DIR":data_dir,"VERITYGATE_REQUIRE_BROWSER":"1","PYTHONDONTWRITEBYTECODE":"1", "VERITYGATE_API_BASE_URL":"", "VERITYGATE_API_KEY":"", "VERITYGATE_MODEL":""}
         with (Path(data_dir)/"server.log").open("wb") as log:
-            server=subprocess.Popen([sys.executable,"-m","uvicorn","shipready.api:app","--host","127.0.0.1","--port",str(port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
+            server=subprocess.Popen([sys.executable,"-m","uvicorn","veritygate.api:app","--host","127.0.0.1","--port",str(port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
             try:
                 until=time.monotonic()+20
                 while time.monotonic()<until and server.poll() is None:
@@ -257,7 +257,7 @@ def main():
                 server.terminate()
                 try: server.wait(timeout=10)
                 except subprocess.TimeoutExpired: server.kill();server.wait()
-    print("ShipReady v2 browser smoke passed: import/version, draft approval, PASS/FAIL evidence, source/impact/regression, AI authorization, project switch, narrow-screen and legacy entry.")
+    print("VerityGate v2 browser smoke passed: import/version, draft approval, PASS/FAIL evidence, source/impact/regression, AI authorization, project switch, narrow-screen and legacy entry.")
 
 if __name__=="__main__":
     main()

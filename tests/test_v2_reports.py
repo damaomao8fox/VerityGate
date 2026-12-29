@@ -11,9 +11,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
 
-from shipready.api import create_app
-from shipready.v2_common import connect, data_dir, request_scope, error
-from shipready import v2_reports
+from veritygate.api import create_app
+from veritygate.v2_common import connect, data_dir, request_scope, error
+from veritygate import v2_reports
 
 
 def fixture():
@@ -135,7 +135,7 @@ class AdditiveContractTests(unittest.TestCase):
         self.assertEqual(report["case_qualifications"][0]["report_status"], "UNVERIFIED")
 
     def test_missing_optional_components_never_call_model(self):
-        with patch.dict("sys.modules", {"shipready.v2_source": None, "shipready.v2_analysis": None}):
+        with patch.dict("sys.modules", {"veritygate.v2_source": None, "veritygate.v2_analysis": None}):
             d = v2_reports._diagnostics(fixture())
         self.assertIsNone(d["source"])
         self.assertIsNone(d["impact"])
@@ -168,12 +168,12 @@ class AdditiveContractTests(unittest.TestCase):
             "claim_capability": "SECRET_SENTINEL", "input": "SECRET_SENTINEL", "limitations": [],
             "trace_status": "included", "trace_evidence_ids": ["trace-proof", "missing-trace"]}
         modules = {
-            "shipready.v2_source": SimpleNamespace(analyze_run=lambda _id: {**scope, "source_refs": []},
+            "veritygate.v2_source": SimpleNamespace(analyze_run=lambda _id: {**scope, "source_refs": []},
                 get_impact=lambda _id: {**scope, "unknowns": []}, get_trace_links=lambda _id: links),
-            "shipready.v2_analysis": SimpleNamespace(list_analysis=lambda _id: []),
-            "shipready.v2_knowledge": SimpleNamespace(get_coverage=lambda *_args: coverage),
-            "shipready.v2_runs": SimpleNamespace(get_trace=lambda _id: trace),
-            "shipready.v2_agent_analysis": SimpleNamespace(list_agent_analysis_readonly=lambda _id: [agent,
+            "veritygate.v2_analysis": SimpleNamespace(list_analysis=lambda _id: []),
+            "veritygate.v2_knowledge": SimpleNamespace(get_coverage=lambda *_args: coverage),
+            "veritygate.v2_runs": SimpleNamespace(get_trace=lambda _id: trace),
+            "veritygate.v2_agent_analysis": SimpleNamespace(list_agent_analysis_readonly=lambda _id: [agent,
                 {**agent, "project_id": "other", "job_id": "wrong_project"}]),
         }
         services = SimpleNamespace(get_run=lambda _id: original, verified_evidence_path=lambda *_args: Path("unused"))
@@ -239,13 +239,13 @@ class AdditiveContractTests(unittest.TestCase):
             "source_ref_id":"forged-reference","coverage_confirmed":True,"backend_execution":"executed",
             "raw_stack":"SECRET_SENTINEL"}], "backend_observation":{"authorized":True,"linked_span_count":1,
             "coverage_confirmed":True,"raw":"SECRET_SENTINEL"}}
-        modules = {"shipready.v2_source": SimpleNamespace(analyze_run=lambda _id: {**scope,"source_refs": []},
+        modules = {"veritygate.v2_source": SimpleNamespace(analyze_run=lambda _id: {**scope,"source_refs": []},
                        get_impact=lambda _id: {**scope,"unknowns": []}, get_trace_links=lambda _id: links),
-                   "shipready.v2_analysis": SimpleNamespace(list_analysis=lambda _id: []),
-                   "shipready.v2_agent_analysis": SimpleNamespace(list_agent_analysis_readonly=lambda _id: []),
-                   "shipready.v2_knowledge": SimpleNamespace(get_coverage=lambda *_a: {**scope,"rows":[],"counts":{}}),
-                   "shipready.v2_runs": SimpleNamespace(get_trace=lambda _id: trace),
-                   "shipready.v2_api_coverage": SimpleNamespace(get_api_coverage=lambda *_a: coverage)}
+                   "veritygate.v2_analysis": SimpleNamespace(list_analysis=lambda _id: []),
+                   "veritygate.v2_agent_analysis": SimpleNamespace(list_agent_analysis_readonly=lambda _id: []),
+                   "veritygate.v2_knowledge": SimpleNamespace(get_coverage=lambda *_a: {**scope,"rows":[],"counts":{}}),
+                   "veritygate.v2_runs": SimpleNamespace(get_trace=lambda _id: trace),
+                   "veritygate.v2_api_coverage": SimpleNamespace(get_api_coverage=lambda *_a: coverage)}
         services = SimpleNamespace(get_run=lambda _id: original, verified_evidence_path=lambda *_a: Path("unused"))
         with patch.dict("sys.modules", modules), patch.object(v2_reports, "_run_services", return_value=services):
             report = v2_reports.report_snapshot("run_test")

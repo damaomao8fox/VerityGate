@@ -1,7 +1,7 @@
 """Real Chromium smoke of the source graph on the built upgraded workbench.
 
-Run with SHIPREADY_CHROMIUM_EXECUTABLE pointing to a sandbox-capable Chromium.
-Only trusted ShipReady starts; its synthetic imported source is never run.
+Run with VERITYGATE_CHROMIUM_EXECUTABLE pointing to a sandbox-capable Chromium.
+Only trusted VerityGate starts; its synthetic imported source is never run.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def files(multiplier: int):
 
 
 def main():
-    with TemporaryDirectory(prefix="shipready-source-panel-") as tmp, running_service("self", Path(tmp)) as host:
+    with TemporaryDirectory(prefix="veritygate-source-panel-") as tmp, running_service("self", Path(tmp)) as host:
         with httpx.Client(base_url=host, trust_env=False, timeout=15) as client:
             first = client.post("/api/v2/projects/import", json={"mode": "source", "name": "Source graph smoke", "files": files(3)})
             assert first.status_code == 201, first.text
@@ -39,7 +39,7 @@ def main():
             assert second.status_code == 201, second.text
             b = second.json()
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ["SHIPREADY_CHROMIUM_EXECUTABLE"], chromium_sandbox=True)
+            browser = pw.chromium.launch(executable_path=os.environ["VERITYGATE_CHROMIUM_EXECUTABLE"], chromium_sandbox=True)
             try:
                 page = browser.new_page(viewport={"width": 390, "height": 844})
                 issues = []

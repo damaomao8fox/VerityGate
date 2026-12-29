@@ -19,7 +19,7 @@ async def health():
 
 @app.get("/api/probe")
 async def probe(request: Request):
-    return {"received": request.headers.get("X-ShipReady-Trace-Request") is not None}
+    return {"received": request.headers.get("X-VerityGate-Trace-Request") is not None}
 
 def encoded(data):
     return base64.urlsafe_b64encode(json.dumps(data,separators=(",",":")).encode()).decode().rstrip("=")
@@ -30,19 +30,19 @@ async def missing():
 
 @app.get("/api/wrong-id")
 async def wrong_id(request: Request):
-    return JSONResponse({"status": "ok"}, headers={"X-ShipReady-Trace": encoded({
+    return JSONResponse({"status": "ok"}, headers={"X-VerityGate-Trace": encoded({
         "version": 1, "request_id": "rq_"+"f"*32, "spans": [], "truncated": False})})
 
 @app.get("/api/leak")
 async def leak(request: Request):
     # Additional freeform text is intentionally outside the allowed schema.
-    return JSONResponse({"status": "ok"}, headers={"X-ShipReady-Trace": encoded({
-        "version": 1, "request_id": request.headers.get("X-ShipReady-Trace-Request",""),
+    return JSONResponse({"status": "ok"}, headers={"X-VerityGate-Trace": encoded({
+        "version": 1, "request_id": request.headers.get("X-VerityGate-Trace-Request",""),
         "spans": [], "truncated": False, "secret": "QA_SYNTH_FORBIDDEN_HEADER_MARKER_187"})})
 
 @app.get("/api/oversize")
 async def oversize():
-    return JSONResponse({"status": "ok"},headers={"X-ShipReady-Trace":"A"*13000})
+    return JSONResponse({"status": "ok"},headers={"X-VerityGate-Trace":"A"*13000})
 
 @app.get("/api/hold")
 async def hold():
@@ -52,7 +52,7 @@ async def hold():
     return {"status": "ok"}
 
 def envelope(request, spans, **extras):
-    return {"version":1,"request_id":request.headers.get("X-ShipReady-Trace-Request",""),
+    return {"version":1,"request_id":request.headers.get("X-VerityGate-Trace-Request",""),
             "spans":spans,"truncated":False,**extras}
 
 def node(i=1, parent=None, **extra):
@@ -61,7 +61,7 @@ def node(i=1, parent=None, **extra):
             "end_offset_ms":1,"status":"ok",**extra}
 
 def trace_response(payload):
-    return JSONResponse({"status":"ok"},headers={"X-ShipReady-Trace":encoded(payload)})
+    return JSONResponse({"status":"ok"},headers={"X-VerityGate-Trace":encoded(payload)})
 
 @app.get("/api/too-many")
 async def too_many(request: Request):
@@ -90,7 +90,7 @@ async def bad_status(request: Request):
 @app.get("/api/redirect")
 async def redirect_probe(request: Request):
     # A redirect cannot establish a trace or successful completion of the destination.
-    return RedirectResponse("/api/probe",status_code=307,headers={"X-ShipReady-Trace":encoded(envelope(request,[node()]))})
+    return RedirectResponse("/api/probe",status_code=307,headers={"X-VerityGate-Trace":encoded(envelope(request,[node()]))})
 
 @app.get("/api/truncated")
 async def truncated(request: Request):

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import unittest
 
-from shipready.comparison import compare_runs
-from shipready.comparison_notes import comparison_markdown
+from veritygate.comparison import compare_runs
+from veritygate.comparison_notes import comparison_markdown
 
 
 def row(

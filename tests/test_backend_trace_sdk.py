@@ -18,8 +18,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 import uvicorn
 
-from shipready import backend_trace_sdk as sdk
-from shipready.backend_trace_sdk import BackendTraceMiddleware, DEFAULT_GENERIC_SPANS, span
+from veritygate import backend_trace_sdk as sdk
+from veritygate.backend_trace_sdk import BackendTraceMiddleware, DEFAULT_GENERIC_SPANS, span
 
 
 def request_id():
@@ -27,7 +27,7 @@ def request_id():
 
 
 def decode(response):
-    raw=response.headers["X-ShipReady-Trace"]
+    raw=response.headers["X-VerityGate-Trace"]
     if "=" in raw:
         raise AssertionError("padded trace header")
     data=base64.urlsafe_b64decode(raw+"="*((-len(raw))%4))
@@ -95,7 +95,7 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
                 async def request(i,ident):
                     marker="do-not-record-payload-"+str(i)
                     r=await client.post("/probe?private_query=do-not-record-query",
-                        json={"probe":marker},headers={"X-ShipReady-Trace-Request":ident,
+                        json={"probe":marker},headers={"X-VerityGate-Trace-Request":ident,
                                 "Authorization":"Bearer do-not-record-credential","Cookie":"do-not-record-cookie",
                                 "X-Private":"do-not-record-header"})
                     self.assertEqual(r.status_code,200)
@@ -112,7 +112,7 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(set().union(*all_ids)),len(ids)*3)
                 no=await client.post("/probe",json={"probe":"not-enabled"})
                 self.assertEqual(no.status_code,200)
-                self.assertNotIn("X-ShipReady-Trace",no.headers)
+                self.assertNotIn("X-VerityGate-Trace",no.headers)
         finally:
             server.should_exit=True
             try:await asyncio.wait_for(task,5)
@@ -124,14 +124,14 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
         @app.get("/")
         async def handler():
             with span("service.operation"):
-                return JSONResponse({"ok":True},headers={"X-ShipReady-Trace":"spoofed"})
+                return JSONResponse({"ok":True},headers={"X-VerityGate-Trace":"spoofed"})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",trust_env=False) as c:
-            for headers in ([],[("X-ShipReady-Trace-Request","invalid")],
-                            [("X-ShipReady-Trace-Request","rq_"+"A"*32)],
-                            [("X-ShipReady-Trace-Request",request_id()),("X-ShipReady-Trace-Request",request_id())]):
+            for headers in ([],[("X-VerityGate-Trace-Request","invalid")],
+                            [("X-VerityGate-Trace-Request","rq_"+"A"*32)],
+                            [("X-VerityGate-Trace-Request",request_id()),("X-VerityGate-Trace-Request",request_id())]):
                 r=await c.get("/",headers=headers)
-                self.assertEqual(r.status_code,200);self.assertNotIn("X-ShipReady-Trace",r.headers)
-            ident=request_id();r=await c.get("/",headers={"X-ShipReady-Trace-Request":ident})
+                self.assertEqual(r.status_code,200);self.assertNotIn("X-VerityGate-Trace",r.headers)
+            ident=request_id();r=await c.get("/",headers={"X-VerityGate-Trace-Request":ident})
             self.assertEqual(len(self.check(r,ident)["spans"]),1)
         disabled=FastAPI()
         disabled.add_middleware(BackendTraceMiddleware)
@@ -139,8 +139,8 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
         async def closed():
             with span("service.operation"):return {"ok":True}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=disabled),base_url="http://test",trust_env=False) as c:
-            r=await c.get("/",headers={"X-ShipReady-Trace-Request":request_id()})
-            self.assertNotIn("X-ShipReady-Trace",r.headers)
+            r=await c.get("/",headers={"X-VerityGate-Trace-Request":request_id()})
+            self.assertNotIn("X-VerityGate-Trace",r.headers)
 
     async def test_static_labels_invalid_values_and_subtree_omission(self):
         rejected=["service.password","service.token","service.123456789","service.user_id","db.sql",
@@ -163,7 +163,7 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
                 with span("service.operation"):pass
             return {"ok":True}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",trust_env=False) as c:
-            ident=request_id();r=await c.get("/",headers={"X-ShipReady-Trace-Request":ident})
+            ident=request_id();r=await c.get("/",headers={"X-VerityGate-Trace-Request":ident})
             packet=self.check(r,ident)
             self.assertTrue(packet["truncated"])
             self.assertEqual([x["name"] for x in packet["spans"]],["http.handler","service.operation"])
@@ -180,13 +180,13 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
                         with span("db.query","db"):pass
             return {"ok":True}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",trust_env=False) as c:
-            ident=request_id();r=await c.get("/",headers={"X-ShipReady-Trace-Request":ident})
+            ident=request_id();r=await c.get("/",headers={"X-VerityGate-Trace-Request":ident})
             packet=self.check(r,ident)
             self.assertTrue(packet["truncated"])
             self.assertEqual(len(packet["spans"]),sdk.MAX_SPANS)
             # Exercise actual suffix trimming independently of the fixed count.
             with patch.object(sdk,"MAX_JSON_BYTES",500),patch.object(sdk,"MAX_HEADER_BYTES",670):
-                ident=request_id();r=await c.get("/",headers={"X-ShipReady-Trace-Request":ident})
+                ident=request_id();r=await c.get("/",headers={"X-VerityGate-Trace-Request":ident})
                 short=self.check(r,ident)
                 self.assertTrue(short["truncated"]);self.assertLess(len(short["spans"]),sdk.MAX_SPANS)
 
@@ -216,14 +216,14 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
         async def ok():
             with span("service.operation"):return {"ok":True}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app,raise_app_exceptions=False),base_url="http://test",trust_env=False) as c:
-            ident=request_id();r=await c.get("/errors",headers={"X-ShipReady-Trace-Request":ident})
+            ident=request_id();r=await c.get("/errors",headers={"X-VerityGate-Trace-Request":ident})
             packet=self.check(r,ident)
             self.assertEqual([x["status"] for x in packet["spans"]],["ok","error","cancelled","ok"])
             self.assertNotIn(b"never-record",decode(r)[1])
-            r=await c.get("/unhandled",headers={"X-ShipReady-Trace-Request":request_id()})
+            r=await c.get("/unhandled",headers={"X-VerityGate-Trace-Request":request_id()})
             self.assertEqual(r.status_code,500)
-            self.assertNotIn("X-ShipReady-Trace",r.headers)
-            ident=request_id();r=await c.get("/ok",headers={"X-ShipReady-Trace-Request":ident})
+            self.assertNotIn("X-VerityGate-Trace",r.headers)
+            ident=request_id();r=await c.get("/ok",headers={"X-VerityGate-Trace-Request":ident})
             self.assertEqual([x["name"] for x in self.check(r,ident)["spans"]],["service.operation"])
 
     async def test_cancelled_whole_request_no_cross_context_and_sync_threadpool(self):
@@ -238,11 +238,11 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
             with span("http.handler","handler"):
                 with span("service.operation"):return {"ok":True}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",trust_env=False) as c:
-            t=asyncio.create_task(c.get("/wait",headers={"X-ShipReady-Trace-Request":request_id()}))
+            t=asyncio.create_task(c.get("/wait",headers={"X-VerityGate-Trace-Request":request_id()}))
             await entered.wait();t.cancel()
             with self.assertRaises(asyncio.CancelledError):await t
             ids=[request_id() for _ in range(5)]
-            packets=await asyncio.gather(*(c.get("/sync",headers={"X-ShipReady-Trace-Request":ident}) for ident in ids))
+            packets=await asyncio.gather(*(c.get("/sync",headers={"X-VerityGate-Trace-Request":ident}) for ident in ids))
             seen=set()
             for ident,r in zip(ids,packets):
                 packet=self.check(r,ident)
@@ -264,7 +264,7 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
             return {"ok":True}
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",trust_env=False) as c:
-                ident=request_id();r=await c.get("/background",headers={"X-ShipReady-Trace-Request":ident})
+                ident=request_id();r=await c.get("/background",headers={"X-VerityGate-Trace-Request":ident})
                 packet=self.check(r,ident)
                 self.assertTrue(packet["truncated"])
                 self.assertEqual([x["name"] for x in packet["spans"]],["http.handler"])
@@ -279,10 +279,10 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
             with span("service.operation"):return {"ok":True}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url="http://test",trust_env=False) as c:
             with patch.object(sdk,"_encoded",side_effect=ValueError("synthetic encoding failure")):
-                r=await c.get("/",headers={"X-ShipReady-Trace-Request":request_id()})
+                r=await c.get("/",headers={"X-VerityGate-Trace-Request":request_id()})
             self.assertEqual(r.json(),{"ok":True})
-            self.assertNotIn("X-ShipReady-Trace",r.headers)
-            ident=request_id();r=await c.get("/",headers={"X-ShipReady-Trace-Request":ident})
+            self.assertNotIn("X-VerityGate-Trace",r.headers)
+            ident=request_id();r=await c.get("/",headers={"X-VerityGate-Trace-Request":ident})
             self.assertEqual(len(self.check(r,ident)["spans"]),1)
 
 
@@ -291,7 +291,7 @@ class BackendTraceSDKTests(unittest.IsolatedAsyncioTestCase):
 class ServiceReportedLinkTests(unittest.TestCase):
     """Pure link-view tests with explicit synthetic trace records, not runtime proof."""
     def fixture(self):
-        from shipready.source_index import SourceIndex
+        from veritygate.source_index import SourceIndex
         index=SourceIndex("p_test","rev_test","unverified",{}, {}, [], [], {},True)
         case={"case_id":"case_test","project_id":"p_test","case_version":1,"rule_digest":"a"*64,
               "review_state":"approved","steps":[{"step_id":"s1"}],"assertions":[],
@@ -319,7 +319,7 @@ class ServiceReportedLinkTests(unittest.TestCase):
         return index,run,[case],trace
 
     def build(self,fixture,enabled=True,ev=True):
-        from shipready.runtime_links import build_trace_links
+        from veritygate.runtime_links import build_trace_links
         return build_trace_links(*fixture,verified_evidence_ids={"tev_test"} if ev else set(),backend_trace_authorized=enabled)
 
     @staticmethod
@@ -355,7 +355,7 @@ class ServiceReportedLinkTests(unittest.TestCase):
 
     def test_missing_invalid_and_empty_envelopes_do_not_make_spans(self):
         from copy import deepcopy
-        from shipready.backend_trace_ingest import INVALID_REASONS,MISSING_REASONS
+        from veritygate.backend_trace_ingest import INVALID_REASONS,MISSING_REASONS
         for mode,reasons in (("invalid",INVALID_REASONS),("missing",MISSING_REASONS)):
             fixture=deepcopy(self.fixture())
             data=fixture[3]["events"]

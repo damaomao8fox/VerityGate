@@ -19,18 +19,18 @@ from qa.backend_runtime.harness import (
     MODELS_OFF, api_case, instrumented_files, policy, run_service, service_registration,
 )
 from qa.runtime.harness import case, race_steps, req, run, text
-from shipready import local_analysis as la
-from shipready.api import create_app
-from shipready.model_gateway import GatewayError
+from veritygate import local_analysis as la
+from veritygate.api import create_app
+from veritygate.model_gateway import GatewayError
 
 
 class RuntimeTimelineTests(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory(prefix="shipready-timeline-check-")
+        tmp = TemporaryDirectory(prefix="veritygate-timeline-check-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.env = patch.dict(os.environ, {**MODELS_OFF, "SHIPREADY_ENABLE_SOL": "0",
-                                            "SHIPREADY_SOL_AGENT_ENABLED": "1"})
+        self.env = patch.dict(os.environ, {**MODELS_OFF, "VERITYGATE_ENABLE_SOL": "0",
+                                            "VERITYGATE_SOL_AGENT_ENABLED": "1"})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.data = self.root / "runner"
@@ -93,7 +93,7 @@ class RuntimeTimelineTests(unittest.TestCase):
             for relation in linked["runtime_relations"]:
                 if relation["kind"] == "service_reported_span":
                     relation["span_event_seq"] += 1
-            with patch("shipready.v2_source.get_trace_links", return_value=linked):
+            with patch("veritygate.v2_source.get_trace_links", return_value=linked):
                 # A manufactured relation from an integration defect must not
                 # be treated as proof, even though real stored receipts exist.
                 mismatch = self._timeline(rid, cid)
@@ -187,8 +187,8 @@ class RuntimeTimelineTests(unittest.TestCase):
             async def synthetic(settings, task, data, **kwargs):
                 return await original_request(settings, task, data, transport=httpx.MockTransport(response), **kwargs)
             with patch.dict(os.environ, {
-                "SHIPREADY_LIVE_ENABLED": "1", "SHIPREADY_API_BASE_URL": "http://127.0.0.1:1/v1",
-                "SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP": "1", "SHIPREADY_MODEL": la.MODEL,
+                "VERITYGATE_LIVE_ENABLED": "1", "VERITYGATE_API_BASE_URL": "http://127.0.0.1:1/v1",
+                "VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP": "1", "VERITYGATE_MODEL": la.MODEL,
             }), patch.object(la, "request_local", side_effect=synthetic):
                 for response_kind in ("forged", "stale", "valid"):
                     try:
@@ -209,7 +209,7 @@ class RuntimeTimelineTests(unittest.TestCase):
                 self.assertEqual(len(seen), 3)
             self.assertEqual(req(self.c, "GET", f"/runs/{rid}")["observations"], record["observations"])
 
-    @unittest.skipUnless(os.environ.get("SHIPREADY_CHROMIUM_EXECUTABLE"),
+    @unittest.skipUnless(os.environ.get("VERITYGATE_CHROMIUM_EXECUTABLE"),
                          "Configured sandboxed Chromium required for transformed race target")
     def test_actual_chromium_race_and_missing_screenshot(self):
         with run_service("instrumented", self.root / "target-browser", "B") as host:

@@ -18,8 +18,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
-from shipready.db import RunStore
+from veritygate.api import create_app
+from veritygate.db import RunStore
 
 
 async def stub_verify(fixture, model_mode, evidence_dir, emit):

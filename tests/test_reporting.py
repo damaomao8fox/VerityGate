@@ -4,7 +4,7 @@ import io
 import re
 import unittest
 
-from shipready.report_exports import fix_tasks_markdown, report_pdf
+from veritygate.report_exports import fix_tasks_markdown, report_pdf
 
 
 def specimen() -> dict:

@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 from qa.runtime.harness import REPO,FIXTURE,MODELS_OFF,req,case,run,step,text,assert_evidence,rule
 
-MODELS_OFF={**MODELS_OFF,"SHIPREADY_SOL_AGENT_ENABLED":"0"}
+MODELS_OFF={**MODELS_OFF,"VERITYGATE_SOL_AGENT_ENABLED":"0"}
 @contextmanager
 def run_service(kind,data,variant="B"):
     if kind not in ("instrumented","adversary","self","bare"):raise ValueError(kind)
@@ -16,11 +16,11 @@ def run_service(kind,data,variant="B"):
     host=f"http://127.0.0.1:{sock.getsockname()[1]}"
     data.mkdir(parents=True,exist_ok=True)
     module={"instrumented":"instrumented_server:app","adversary":"backend_adversary:app",
-            "bare":"server:app","self":"shipready.api:app"}[kind]
+            "bare":"server:app","self":"veritygate.api:app"}[kind]
     cwd=REPO if kind=="self" else FIXTURE
     url="/api/v2/health" if kind=="self" else "/health"
     env={**os.environ,**MODELS_OFF,"PYTHONPATH":str(REPO),"SR_RACE_VARIANT":variant,
-         "SHIPREADY_DATA_DIR":str(data/"service-data")}
+         "VERITYGATE_DATA_DIR":str(data/"service-data")}
     with (data/"service.log").open("wb") as log:
         p=subprocess.Popen([sys.executable,"-B","-m","uvicorn",module,"--fd",str(fd),"--log-level","warning"],
                            cwd=cwd,env=env,pass_fds=(fd,),stdout=log,stderr=subprocess.STDOUT)
@@ -77,7 +77,7 @@ def by_endpoint(coverage):
     return {(x["method"],x["path_template"]):x["status"] for x in coverage["rows"]}
 
 def evidence_root():
-    parent=os.environ.get("SHIPREADY_BACKEND_QA_PRIVATE_ROOT")
+    parent=os.environ.get("VERITYGATE_BACKEND_QA_PRIVATE_ROOT")
     if parent:
         target=Path(parent).resolve();target.mkdir(parents=True,exist_ok=True)
         if target.is_relative_to(REPO.resolve()):

@@ -1,4 +1,4 @@
-"""Synthetic QA fixture. Explicitly launch outside ShipReady, never auto-execute imports."""
+"""Synthetic QA fixture. Explicitly launch outside VerityGate, never auto-execute imports."""
 from __future__ import annotations
 import asyncio
 import os

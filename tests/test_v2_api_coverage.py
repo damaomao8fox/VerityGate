@@ -9,12 +9,12 @@ import unittest
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from fastapi.testclient import TestClient
-from shipready.api import create_app
+from veritygate.api import create_app
 
 
 class ApiCoverageTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory(prefix="shipready-api-inventory-")
+        self.tmp=tempfile.TemporaryDirectory(prefix="veritygate-api-inventory-")
         self.root=Path(self.tmp.name)
         self.client=TestClient(create_app(data_dir=self.root))
         self.client.__enter__()
@@ -192,7 +192,7 @@ class ApiCoverageTests(unittest.TestCase):
             c=self.req("POST","/cases",definition,201)
             return self.req("POST",f"/cases/{c['case_id']}/approve",{"case_version":1})
         run=self.run_cases(p,[browser_case(["/api/asset.js","/api/fetch"])])
-        if run["status"]=="BLOCKED" and os.environ.get("SHIPREADY_REQUIRE_BROWSER")!="1":
+        if run["status"]=="BLOCKED" and os.environ.get("VERITYGATE_REQUIRE_BROWSER")!="1":
             self.skipTest("Sandboxed Chromium unavailable; no browser claim.")
         self.assertEqual(run["status"],"PASS",run)
         self.assertEqual(self.seen,["/api","/api/asset.js","/api/fetch"])

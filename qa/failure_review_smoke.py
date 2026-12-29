@@ -39,15 +39,15 @@ PNG = re.compile(r'[a-zA-Z0-9_.-]+\.png\Z')
 def workbench_server():
     require((ROOT / 'frontend' / 'dist' / 'index.html').is_file(),
             'Build the workbench first (npm --prefix frontend run build).')
-    with TemporaryDirectory(prefix='ShipReady failure review ') as temporary:
+    with TemporaryDirectory(prefix='VerityGate failure review ') as temporary:
         base = Path(temporary)
         env = launch_env(base, 'windows' if os.name == 'nt' else 'linux')
-        env.update(SHIPREADY_DATA_DIR=str(base / 'private-state'), SHIPREADY_LIVE_ENABLED='0', PYTHONIOENCODING='utf-8')
+        env.update(VERITYGATE_DATA_DIR=str(base / 'private-state'), VERITYGATE_LIVE_ENABLED='0', PYTHONIOENCODING='utf-8')
         log_path = base / 'workbench.log'
         opts = {'start_new_session': True} if os.name != 'nt' else {}
         with log_path.open('wb') as log:
             proc = subprocess.Popen(
-                [sys.executable, '-m', 'uvicorn', 'shipready.api:app', '--host', '127.0.0.1', '--port', '0', '--no-access-log'],
+                [sys.executable, '-m', 'uvicorn', 'veritygate.api:app', '--host', '127.0.0.1', '--port', '0', '--no-access-log'],
                 cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **opts,
             )
         try:
@@ -264,7 +264,7 @@ def exercise(client: Client, artifacts: Path, version: str) -> dict:
     errors: list[str] = []
     report: dict = {}
     with sync_playwright() as playwright:
-        executable = os.environ.get('SHIPREADY_CHROMIUM_EXECUTABLE')
+        executable = os.environ.get('VERITYGATE_CHROMIUM_EXECUTABLE')
         options = {'executable_path': executable} if executable else {}
         with playwright.chromium.launch(headless=True, chromium_sandbox=True, args=['--disable-background-networking'],
                                        **options) as browser:

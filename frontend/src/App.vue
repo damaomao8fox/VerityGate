@@ -578,7 +578,7 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
           <button type="button" class="button button-main" :disabled="projectSubmitting || historyLoading || !chosenRevision" @click="startProject"><Icon name="play" :size="15"/> {{ projectSubmitting ? '正在开始…' : '运行项目验收' }}</button>
         </section>
         <section v-else class="home">
-          <div class="eyebrow">SHIPREADY / WORKBENCH</div>
+          <div class="eyebrow">VERITYGATE / WORKBENCH</div>
           <h1>交付结论，要有证据。</h1>
           <p>启动一次独立验收，让运行结果、截图和问题清单留在同一份报告里。</p>
           <div class="home-actions">
@@ -629,9 +629,9 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
           <div class="aside-head"><Icon name="download" :size="17"/> <h2>交付报告</h2></div>
           <div v-if="reportReady && run" class="report-buttons">
             <a class="button button-quiet" :href="base(run.id) + '/report.html'" target="_blank" rel="noopener">HTML 报告 <Icon name="arrow" :size="13"/></a>
-            <a class="button button-quiet" :href="base(run.id) + '/report.pdf'" :download="'shipready-' + run.id + '.pdf'">PDF <Icon name="download" :size="13"/></a>
-            <a class="button button-quiet" :href="base(run.id) + '/report.json'" :download="'shipready-' + run.id + '.json'">JSON <Icon name="download" :size="13"/></a>
-            <a class="button button-quiet" :href="base(run.id) + '/FIX_TASKS.md'" :download="'shipready-' + run.id + '-FIX_TASKS.md'">修复任务 <Icon name="download" :size="13"/></a>
+            <a class="button button-quiet" :href="base(run.id) + '/report.pdf'" :download="'veritygate-' + run.id + '.pdf'">PDF <Icon name="download" :size="13"/></a>
+            <a class="button button-quiet" :href="base(run.id) + '/report.json'" :download="'veritygate-' + run.id + '.json'">JSON <Icon name="download" :size="13"/></a>
+            <a class="button button-quiet" :href="base(run.id) + '/FIX_TASKS.md'" :download="'veritygate-' + run.id + '-FIX_TASKS.md'">修复任务 <Icon name="download" :size="13"/></a>
           </div>
           <p v-else class="aside-empty">运行结束后开放报告。</p>
           <button v-if="run && isActive(run.status)" type="button" class="button button-stop" :disabled="cancelling" @click="cancel"><Icon name="stop" :size="14"/> {{ cancelling ? '取消中…' : '取消本次运行' }}</button>

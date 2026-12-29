@@ -16,8 +16,8 @@ frontend/*
 examples/*
 !examples/offline-project/
 !examples/offline-project/**
-!shipready/
-!shipready/**
+!veritygate/
+!veritygate/**
 **/.git
 **/.env*
 **/__pycache__

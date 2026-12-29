@@ -1,10 +1,10 @@
-# ShipReady 使用指南
+# VerityGate 使用指南
 
-用 ShipReady 跑一次验收，看哪项功能没达到预期，再用截图和报告说明发生了什么。第一次使用不需要 API Key，也不用准备自己的项目。
+用 VerityGate 跑一次验收，看哪项功能没达到预期，再用截图和报告说明发生了什么。第一次使用不需要 API Key，也不用准备自己的项目。
 
 ## 1. 启动后跑两个样例
 
-**Windows：** 从 [GitHub Releases](https://github.com/xiali1443/ShipReady/releases) 下载源码 ZIP 并完整解压。安装 Python 3.12 和 Node.js 22.12+（含 npm），双击 `Start-ShipReady.cmd`。首次启动需要联网下载依赖；完成后，本地功能验收无需联网。保持窗口开启，打开 [本机工作台](http://127.0.0.1:7860)。如需查看启动错误，从解压目录的 PowerShell 运行 `.\Start-ShipReady.cmd`。
+**Windows：** 从 [GitHub Releases](https://github.com/xiali1443/VerityGate/releases) 下载源码 ZIP 并完整解压。安装 Python 3.12 和 Node.js 22.12+（含 npm），双击 `Start-VerityGate.cmd`。首次启动需要联网下载依赖；完成后，本地功能验收无需联网。保持窗口开启，打开 [本机工作台](http://127.0.0.1:7860)。如需查看启动错误，从解压目录的 PowerShell 运行 `.\Start-VerityGate.cmd`。
 
 **Linux / macOS：** 在解压目录运行 `bash ./start.sh`。**Docker Compose：** 使用 [支持 Chromium 沙箱的 Linux 容器环境](CONTAINER.md)，运行 `docker compose up --build --wait`，再打开同一个本机地址。Compose 以非 root 用户运行并保留 Chromium 沙箱；不能启用沙箱时不要关闭保护来求通过。原生启动用 Ctrl+C 停止；Compose 用 `docker compose down`，不要添加 `-v`。完整说明见 [启动、升级与恢复](DEPLOYMENT.md)。
 
@@ -46,4 +46,4 @@
 - **可选模型建议：** 「模型辅助标签」只显示已经保存、且与本失败项匹配的 Live 类别和优先级。打开详情不会调用模型。标签不影响用例通过或失败，模型也不会操作浏览器或收到导入项目的 HTML。
 - **Live 使用失败：** 未配置时，Live 可能在浏览器开始前受阻。若模型在浏览器运行后受阻，已有的用例结果与证据仍可看。优先用 Mock 完成不依赖模型的功能验收。需要 Live 时才按 [后端模型配置](MODELS.md) 在后端显式开启，不在网页填密钥，也不要放到聊天或仓库。
 
-工作台只供本机单用户使用，GitHub 上可下载源码不等于上线了公网服务。发布验证见对应版本的 QA；此前 [v0.5.0 平台工作流](https://github.com/xiali1443/ShipReady/actions/runs/50675719226) 和 [发布验收记录](https://github.com/xiali1443/ShipReady/releases/tag/v0.5.0) 可查。
+工作台只供本机单用户使用，GitHub 上可下载源码不等于上线了公网服务。发布验证见对应版本的 QA；此前 [v0.5.0 平台工作流](https://github.com/xiali1443/VerityGate/actions/runs/50675719226) 和 [发布验收记录](https://github.com/xiali1443/VerityGate/releases/tag/v0.5.0) 可查。

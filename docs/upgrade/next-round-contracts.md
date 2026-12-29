@@ -33,7 +33,7 @@ New read-only routes: `/api/v2/environment`, `/api/v2/models/status`,
 and require review prior to execution. Existing API and DB tables remain authoritative.
 
 Environment checks run on the instance only; GET checks never start external programs,
-make requests or write test files. Explicit CLI `python -m shipready.environment_check --probe --port 0 --data-dir <isolated-existing-dir>`
+make requests or write test files. Explicit CLI `python -m veritygate.environment_check --probe --port 0 --data-dir <isolated-existing-dir>`
 checks node, Chromium sandbox and temporary file readback. It does not probe model
 connectivity. Reports distinguish PASS, FAIL, BLOCKED, SKIPPED, UNKNOWN; presence is
 not runtime proof and insufficient evidence is not a business failure.

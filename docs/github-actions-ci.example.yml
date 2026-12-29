@@ -24,13 +24,13 @@ jobs:
       - name: Qualify bundled apps via real browser and API
         shell: bash
         env:
-          SHIPREADY_REQUIRE_BROWSER: "1"
-          SHIPREADY_LIVE_ENABLED: "0"
+          VERITYGATE_REQUIRE_BROWSER: "1"
+          VERITYGATE_LIVE_ENABLED: "0"
         run: |
-          export SHIPREADY_DATA_DIR="$(mktemp -d)"
-          python -m uvicorn shipready.api:app --host 127.0.0.1 --port 7860 > "$RUNNER_TEMP/shipready.log" 2>&1 &
+          export VERITYGATE_DATA_DIR="$(mktemp -d)"
+          python -m uvicorn veritygate.api:app --host 127.0.0.1 --port 7860 > "$RUNNER_TEMP/veritygate.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true; cat "$RUNNER_TEMP/shipready.log"' EXIT
+          trap 'kill "$server" 2>/dev/null || true; cat "$RUNNER_TEMP/veritygate.log"' EXIT
           curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:7860/api/health
-          python -m qa.ui_smoke --port 7860 --artifacts "$RUNNER_TEMP/shipready-ui"
+          python -m qa.ui_smoke --port 7860 --artifacts "$RUNNER_TEMP/veritygate-ui"
           python -m qa.benchmark --port 7860 --repeats 2 --check-unconfigured-live

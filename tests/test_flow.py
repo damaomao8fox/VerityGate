@@ -11,15 +11,15 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from shipready.model_gateway import GatewayError, GatewaySettings, request_triage
-from shipready.orchestrator import CASE_TITLES, run_verification, verify_observations, verdict_for
+from veritygate.model_gateway import GatewayError, GatewaySettings, request_triage
+from veritygate.orchestrator import CASE_TITLES, run_verification, verify_observations, verdict_for
 
 _PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfZsAAAAASUVORK5CYII=")
 _ENV = {
-    "SHIPREADY_LIVE_ENABLED": "1",
-    "SHIPREADY_API_BASE_URL": "https://provider.invalid/v1",
-    "SHIPREADY_API_KEY": "demo-key-xyz",
-    "SHIPREADY_MODEL": "demo/model",
+    "VERITYGATE_LIVE_ENABLED": "1",
+    "VERITYGATE_API_BASE_URL": "https://provider.invalid/v1",
+    "VERITYGATE_API_KEY": "demo-key-xyz",
+    "VERITYGATE_MODEL": "demo/model",
 }
 _CASE = [{"id": "export_csv", "status": "FAIL", "actual": "should-not-leave-machine", "evidence": ["secret-path.png"]}]
 
@@ -37,17 +37,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             GatewaySettings.from_env({})
         settings = GatewaySettings.from_env(_ENV)
         self.assertEqual(settings.endpoint, "https://provider.invalid/v1/chat/completions")
-        self.assertNotIn(_ENV["SHIPREADY_API_KEY"], repr(settings))
+        self.assertNotIn(_ENV["VERITYGATE_API_KEY"], repr(settings))
         for invalid in (
             "http://example.com/v1", "https://alice:foo@example.com/v1",
             "https://example.com/v1?q=x", "https://example.com/v1#x",
             "https://example.com/v1/chat/completions", "https://example.com/../else",
         ):
             with self.subTest(invalid=invalid), self.assertRaises(GatewayError):
-                GatewaySettings.from_env(_ENV | {"SHIPREADY_API_BASE_URL": invalid})
+                GatewaySettings.from_env(_ENV | {"VERITYGATE_API_BASE_URL": invalid})
         settings = GatewaySettings.from_env(_ENV | {
-            "SHIPREADY_API_BASE_URL": "http://127.0.0.1:1234/v1",
-            "SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP": "1",
+            "VERITYGATE_API_BASE_URL": "http://127.0.0.1:1234/v1",
+            "VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP": "1",
         })
         self.assertIn("127.0.0.1", settings.endpoint)
 
@@ -89,8 +89,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(429, text="demo-key-xyz provider diagnostics")
 
         cfg = GatewaySettings.from_env(_ENV | {
-            "SHIPREADY_MODEL_MAX_RETRIES": "3",
-            "SHIPREADY_MODEL_CALL_BUDGET": "2",
+            "VERITYGATE_MODEL_MAX_RETRIES": "3",
+            "VERITYGATE_MODEL_CALL_BUDGET": "2",
         })
         with self.assertRaisesRegex(GatewayError, "^Model provider returned HTTP 429$"):
             await request_triage(cfg, _CASE, transport=httpx.MockTransport(provider))
@@ -132,7 +132,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_graph_mock_mode_routes_failure_without_external_calls(self):
         events = []
-        stub = types.ModuleType("shipready.runner")
+        stub = types.ModuleType("veritygate.runner")
 
         async def runner(_fixture: str, directory: Path) -> list[dict]:
             result = []
@@ -147,8 +147,8 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
 
         stub.run_fixture = runner
         gateway = AsyncMock()
-        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {"shipready.runner": stub}), patch(
-            "shipready.orchestrator.request_triage", gateway
+        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {"veritygate.runner": stub}), patch(
+            "veritygate.orchestrator.request_triage", gateway
         ):
             result = await run_verification("faulty", "mock", Path(folder), events.append)
         self.assertEqual(result["status"], "FAIL")
@@ -158,7 +158,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_provider_does_not_relabel_browser_cases(self):
         events = []
-        stub = types.ModuleType("shipready.runner")
+        stub = types.ModuleType("veritygate.runner")
 
         async def runner(_fixture: str, directory: Path) -> list[dict]:
             for case_id in CASE_TITLES:
@@ -169,9 +169,9 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             ]
 
         stub.run_fixture = runner
-        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {"shipready.runner": stub}), patch.dict(
+        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, {"veritygate.runner": stub}), patch.dict(
             "os.environ", _ENV, clear=True
-        ), patch("shipready.orchestrator.request_triage", AsyncMock(side_effect=GatewayError("Model provider returned HTTP 401"))):
+        ), patch("veritygate.orchestrator.request_triage", AsyncMock(side_effect=GatewayError("Model provider returned HTTP 401"))):
             result = await run_verification("good", "live", Path(folder), events.append)
         self.assertEqual(result["status"], "BLOCKED")
         self.assertEqual(result["model_triage"]["functional_status"], "PASS")

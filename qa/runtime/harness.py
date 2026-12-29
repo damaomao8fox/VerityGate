@@ -7,13 +7,13 @@ import httpx
 
 REPO=Path(__file__).resolve().parents[2]
 FIXTURE=REPO/"examples/runtime-race"
-MODELS_OFF={"SHIPREADY_LIVE_ENABLED":"0","SHIPREADY_API_BASE_URL":"http://127.0.0.1:1/v1",
-            "SHIPREADY_API_KEY":"synthetic-no-model","PYTHONDONTWRITEBYTECODE":"1"}
+MODELS_OFF={"VERITYGATE_LIVE_ENABLED":"0","VERITYGATE_API_BASE_URL":"http://127.0.0.1:1/v1",
+            "VERITYGATE_API_KEY":"synthetic-no-model","PYTHONDONTWRITEBYTECODE":"1"}
 
 @contextmanager
 def running_service(kind, data, variant=None):
     """Port is pre-bound and passed to the child, so no arbitrary port conflict.
-    Explicitly starts only the trusted synthetic fixture or ShipReady itself.
+    Explicitly starts only the trusted synthetic fixture or VerityGate itself.
     """
     sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
@@ -21,8 +21,8 @@ def running_service(kind, data, variant=None):
     port=sock.getsockname()[1]; host=f"http://127.0.0.1:{port}"
     data.mkdir(parents=True,exist_ok=True)
     if kind=="self":
-        module="shipready.api:app";cwd=REPO;health="/api/v2/health"
-        extra={"SHIPREADY_DATA_DIR":str(data/"service-data")}
+        module="veritygate.api:app";cwd=REPO;health="/api/v2/health"
+        extra={"VERITYGATE_DATA_DIR":str(data/"service-data")}
     elif kind=="race":
         module="server:app";cwd=FIXTURE;health="/health"
         extra={"SR_RACE_VARIANT":variant or "B"}

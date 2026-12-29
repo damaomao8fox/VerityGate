@@ -13,15 +13,15 @@ import zipfile
 from playwright.async_api import async_playwright, expect
 import uvicorn
 
-from shipready.api import create_app
+from veritygate.api import create_app
 
 
 async def verify() -> None:
-    with tempfile.TemporaryDirectory(prefix="shipready-profile-ui-") as directory:
+    with tempfile.TemporaryDirectory(prefix="veritygate-profile-ui-") as directory:
         root = Path(directory)
         data = root / "verifier-data"
-        env = {"SHIPREADY_DATA_DIR": str(data), "SHIPREADY_LIVE_ENABLED": "0",
-               "SHIPREADY_SOL_ENABLED": "0", "SHIPREADY_SOL_AGENT_ENABLED": "0"}
+        env = {"VERITYGATE_DATA_DIR": str(data), "VERITYGATE_LIVE_ENABLED": "0",
+               "VERITYGATE_SOL_ENABLED": "0", "VERITYGATE_SOL_AGENT_ENABLED": "0"}
         os.environ.update(env)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
@@ -54,7 +54,7 @@ async def verify() -> None:
         try:
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(
-                    executable_path=os.environ["SHIPREADY_CHROMIUM_EXECUTABLE"], chromium_sandbox=True,
+                    executable_path=os.environ["VERITYGATE_CHROMIUM_EXECUTABLE"], chromium_sandbox=True,
                 )
                 context = await browser.new_context(viewport={"width": 1380, "height": 900})
                 async def gate(route):

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import zipfile
 
 from fastapi import HTTPException
-from shipready import v2_projects as p
+from veritygate import v2_projects as p
 
 
 def folder(files):
@@ -30,7 +30,7 @@ class V2ProjectTests(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = patch.dict(os.environ, {"SHIPREADY_DATA_DIR": self.tmp.name})
+        env = patch.dict(os.environ, {"VERITYGATE_DATA_DIR": self.tmp.name})
         env.start()
         self.addCleanup(env.stop)
         self.files = {

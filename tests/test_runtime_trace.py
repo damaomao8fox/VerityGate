@@ -10,9 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
 
 from fastapi.testclient import TestClient
-from shipready.api import create_app
-from shipready.runtime_trace import TraceRun,MAX_CASE_EVENTS
-from shipready.v2_cases import validate_draft,rule_digest
+from veritygate.api import create_app
+from veritygate.runtime_trace import TraceRun,MAX_CASE_EVENTS
+from veritygate.v2_cases import validate_draft,rule_digest
 
 HTML=b"""<!doctype html><main>
 <button data-testid="choose-a">Choose A</button><button data-testid="choose-b">Choose B</button>
@@ -33,7 +33,7 @@ document.querySelector('[data-testid=choose-b]').onclick=()=>choose('CAR-B');
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory(prefix="shipready-runtime-02-")
+        self.temp=tempfile.TemporaryDirectory(prefix="veritygate-runtime-02-")
         self.root=Path(self.temp.name)
         self.client=TestClient(create_app(data_dir=self.root));self.client.__enter__()
         self.release=threading.Event()
@@ -117,7 +117,7 @@ class RuntimeTests(unittest.TestCase):
         ],{"synthetic":True,"paths":["/signals"],"query_values":{"vehicle":["CAR-A","CAR-B"]},
            "response_values":{"vehicle":["CAR-A","CAR-B"]},"dom_values":["CAR-A","CAR-B"]})
         run=self.execute(p,[c])
-        if run["status"]=="BLOCKED" and os.getenv("SHIPREADY_REQUIRE_BROWSER")!="1":self.skipTest(str(run["cases"]))
+        if run["status"]=="BLOCKED" and os.getenv("VERITYGATE_REQUIRE_BROWSER")!="1":self.skipTest(str(run["cases"]))
         self.assertEqual(run["status"],"FAIL",run)
         t=self.trace(run);ev=t["events"];self.assertTrue(ev,t)
         requests=[e for e in ev if e["kind"]=="request_start" and e["path"]=="/signals"]
@@ -143,7 +143,7 @@ class RuntimeTests(unittest.TestCase):
         eid=t["evidence_ids"][0]
         evidence=self.client.get(f"/api/v2/runs/{run['run_id']}/evidence/{eid}")
         self.assertEqual(evidence.status_code,200)
-        self.assertEqual(evidence.json()["source"],"shipready.runtime_trace.v1")
+        self.assertEqual(evidence.json()["source"],"veritygate.runtime_trace.v1")
         self.assertTrue(all(e["evidence_id"]==eid and e["case_version"]==c["case_version"] for e in ev))
         item=next(e for e in run["evidence"] if e["evidence_id"]==eid)
         (self.root/"v2-evidence"/run["run_id"]/item["filename"]).write_text('{"tampered":true}')

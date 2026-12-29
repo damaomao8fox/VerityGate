@@ -15,17 +15,17 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from shipready import local_analysis as la, sol, v2_agent_analysis as agent
-from shipready.api import create_app
-from shipready.model_dispatch import inline_adapter
-from shipready.v2_model_status import _statistics
+from veritygate import local_analysis as la, sol, v2_agent_analysis as agent
+from veritygate.api import create_app
+from veritygate.model_dispatch import inline_adapter
+from veritygate.v2_model_status import _statistics
 
 STATUS = "/api/v2/models/status"
 AGENT = "/api/v2/analysis/agent"
-OFF = {"SHIPREADY_ENABLE_SOL":"0", "SHIPREADY_SOL_AGENT_ENABLED":"0", "SHIPREADY_LIVE_ENABLED":"0"}
-LOCAL = {"SHIPREADY_LIVE_ENABLED":"1", "SHIPREADY_API_KEY":"synthetic-key-mark-disallowed",
-         "SHIPREADY_MODEL":"qwen3.5:9b-q4_K_M", "SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP":"1",
-         "SHIPREADY_API_BASE_URL":"http://127.0.0.1:11434/v1", "SHIPREADY_MODEL_TOKEN_FIELD":"max_tokens"}
+OFF = {"VERITYGATE_ENABLE_SOL":"0", "VERITYGATE_SOL_AGENT_ENABLED":"0", "VERITYGATE_LIVE_ENABLED":"0"}
+LOCAL = {"VERITYGATE_LIVE_ENABLED":"1", "VERITYGATE_API_KEY":"synthetic-key-mark-disallowed",
+         "VERITYGATE_MODEL":"qwen3.5:9b-q4_K_M", "VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP":"1",
+         "VERITYGATE_API_BASE_URL":"http://127.0.0.1:11434/v1", "VERITYGATE_MODEL_TOKEN_FIELD":"max_tokens"}
 T1_ANSWER = {"rules":[{"passage_ids":["P1"], "condition":"", "action":"保存", "expected":"独立合计"}],
              "conflicts":[], "limitations":[]}
 
@@ -35,7 +35,7 @@ class ModelStatusContract(unittest.TestCase):
         folder=tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root=Path(folder.name)
-        env=patch.dict(os.environ,{**OFF,"SHIPREADY_DATA_DIR":folder.name})
+        env=patch.dict(os.environ,{**OFF,"VERITYGATE_DATA_DIR":folder.name})
         env.start()
         self.addCleanup(env.stop)
         self.app=create_app(data_dir=self.root)
@@ -74,8 +74,8 @@ class ModelStatusContract(unittest.TestCase):
             off=self.states()
             self.assertEqual({k:v["state"] for k,v in off.items()},
                              {"LOCAL_QWEN":"DISABLED","CODEX_CLI":"DISABLED","SOL_AGENT":"DISABLED","OFFLINE":"AVAILABLE"})
-            with patch.dict(os.environ,{**LOCAL,"SHIPREADY_ENABLE_SOL":"1","SHIPREADY_SOL_AGENT_ENABLED":"1",
-                                        "SHIPREADY_CODEX_EXE":str(self.root/"private-exe-path-marker")}):
+            with patch.dict(os.environ,{**LOCAL,"VERITYGATE_ENABLE_SOL":"1","VERITYGATE_SOL_AGENT_ENABLED":"1",
+                                        "VERITYGATE_CODEX_EXE":str(self.root/"private-exe-path-marker")}):
                 states=self.states()
                 self.assertEqual(states["LOCAL_QWEN"]["state"],"CONFIGURED_UNVERIFIED")
                 self.assertEqual(states["CODEX_CLI"]["state"],"CONFIGURED_UNVERIFIED")
@@ -86,7 +86,7 @@ class ModelStatusContract(unittest.TestCase):
                 encoded=json.dumps(states)
                 for forbidden in ("synthetic-key-mark-disallowed","private-exe-path-marker","11434","api_key","endpoint"):
                     self.assertNotIn(forbidden,encoded)
-                with patch.dict(os.environ,{"SHIPREADY_API_BASE_URL":"https://example.invalid/v1"}):
+                with patch.dict(os.environ,{"VERITYGATE_API_BASE_URL":"https://example.invalid/v1"}):
                     self.assertEqual(self.states()["LOCAL_QWEN"]["state"],"BLOCKED")
             self.call("GET",STATUS,expected=403,headers={"x-forwarded-for":"127.0.0.1"})
             self.call("GET",STATUS,expected=403,headers={"origin":"http://example.invalid"})
@@ -118,7 +118,7 @@ class ModelStatusContract(unittest.TestCase):
 
     def test_agent_worker_declare_failure_and_expire_without_writing_on_status(self):
         # Override setUp's explicit opt-out after opening the isolated app.
-        with patch.dict(os.environ,{"SHIPREADY_SOL_AGENT_ENABLED":"1"}), patch.object(la,"request_local") as local, \
+        with patch.dict(os.environ,{"VERITYGATE_SOL_AGENT_ENABLED":"1"}), patch.object(la,"request_local") as local, \
              patch.object(sol,"invoke") as cli:
             p=self.project("Mock queue lifecycle, not a model result")
             pid=p["project_id"]
@@ -164,14 +164,14 @@ class ModelStatusContract(unittest.TestCase):
             local.assert_not_called();cli.assert_not_called()
 
     def test_provider_failure_does_not_fail_deterministic_workbench_health(self):
-        with patch.dict(os.environ,{"SHIPREADY_ENABLE_SOL":"1","SHIPREADY_CODEX_EXE":"relative-disabled"}):
+        with patch.dict(os.environ,{"VERITYGATE_ENABLE_SOL":"1","VERITYGATE_CODEX_EXE":"relative-disabled"}):
             self.assertEqual(self.states()["CODEX_CLI"]["state"],"BLOCKED")
             self.assertEqual(self.call("GET","/api/health")["status"],"ok")
 
 
 class ModelDispatchBoundary(unittest.IsolatedAsyncioTestCase):
     async def test_inline_adapter_uses_exact_requested_mode_and_never_fallbacks(self):
-        with patch.dict(os.environ,{**LOCAL,"SHIPREADY_ENABLE_SOL":"1","SHIPREADY_CODEX_EXE":sys.executable}):
+        with patch.dict(os.environ,{**LOCAL,"VERITYGATE_ENABLE_SOL":"1","VERITYGATE_CODEX_EXE":sys.executable}):
             cli,local=inline_adapter("sol"),inline_adapter("local")
             self.assertIsInstance(cli.configured(),sol.SolSettings)
             self.assertIsInstance(local.configured(),la.LocalSettings)
@@ -190,6 +190,6 @@ class ModelDispatchBoundary(unittest.IsolatedAsyncioTestCase):
     def test_missing_statistics_never_initializes_storage(self):
         with tempfile.TemporaryDirectory() as folder:
             missing=Path(folder)/"missing"
-            with patch.dict(os.environ,{"SHIPREADY_DATA_DIR":str(missing)}):
+            with patch.dict(os.environ,{"VERITYGATE_DATA_DIR":str(missing)}):
                 self.assertEqual(_statistics(None,datetime.now(UTC)),[])
             self.assertFalse(missing.exists())

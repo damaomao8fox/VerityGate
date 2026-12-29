@@ -1,7 +1,7 @@
-# ShipReady
+# VerityGate
 **AI 原生软件交付验收工作台 · Functional verification with runtime evidence**
 
-ShipReady 把软件功能验收跑成一条闭环：选择样例或导入自有项目 → 审核独立规则 → 运行 Playwright/登记的本地接口 → 复核证据与源码候选 → 变更影响、复测和报告。旧单页流程仍保留。它检查的不只是“按钮能点”，还包括刷新后数据是否真的还在、导出的 CSV 是否真的有数据、看板金额是否正确。
+VerityGate 把软件功能验收跑成一条闭环：选择样例或导入自有项目 → 审核独立规则 → 运行 Playwright/登记的本地接口 → 复核证据与源码候选 → 变更影响、复测和报告。旧单页流程仍保留。它检查的不只是“按钮能点”，还包括刷新后数据是否真的还在、导出的 CSV 是否真的有数据、看板金额是否正确。
 
 ![v1.0 工作台实测：失败截图、实际结果和本地排查建议并排展示](docs/images/failure-review.png)
 
@@ -9,11 +9,11 @@ ShipReady 把软件功能验收跑成一条闭环：选择样例或导入自有�
 
 从源码启动需要 Python 3.12、Node.js 22.12+ 和 npm，首次会下载依赖和 Playwright Chromium。使用 Compose 时，这些依赖由镜像提供。
 
-- **Windows：** 解压源码后双击 `Start-ShipReady.cmd`，然后打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)。终端保留，按 Ctrl+C 停止。
+- **Windows：** 解压源码后双击 `Start-VerityGate.cmd`，然后打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)。终端保留，按 Ctrl+C 停止。
 - **Linux / macOS：** 在仓库根目录运行 `bash ./start.sh`，访问同一地址。Linux 若缺少 Chromium 系统依赖，参见 [Playwright 官方安装说明](https://playwright.dev/python/docs/intro)。
 - **Docker Compose（Linux 容器）：** `docker compose up --build --wait`；停止用 `docker compose down`（不加 `-v`）。宿主机端口只绑定本机。先确认运行环境满足 [Chromium 沙箱要求](docs/CONTAINER.md)。
 
-换版本前先做完整数据备份；把 `SHIPREADY_DATA_DIR` 放在源码目录之外可避免换目录后找不到历史。[启动、升级与恢复指南](docs/DEPLOYMENT.md)。
+换版本前先做完整数据备份；把 `VERITYGATE_DATA_DIR` 放在源码目录之外可避免换目录后找不到历史。[启动、升级与恢复指南](docs/DEPLOYMENT.md)。
 
 先跑「标准样例」，再跑「缺陷样例」，保留默认 Mock，不需要 API Key。用「失败项」筛出异常，到「失败分析」看预期和实际结果，再放大同一用例的实测截图。运行结束后可导出报告或选择一次已完成的运行为基准。[工作台使用指南](docs/USER-GUIDE.md)。
 
@@ -57,6 +57,6 @@ python -m pytest -q
 
 - [工作台使用指南](docs/USER-GUIDE.md) · [启动、备份与恢复](docs/DEPLOYMENT.md) · [容器](docs/CONTAINER.md)
 - [架构](docs/ARCHITECTURE.md) · [接口](docs/API.md) · [执行器](docs/RUNNER.md) · [知识检索与 MCP](docs/KNOWLEDGE.md)
-- [独立 QA](qa/README.md) · [v0.5.0 发布与平台验收](https://github.com/xiali1443/ShipReady/releases/tag/v0.5.0) · [v0.4.0 独立验收](qa/V0.4.0.md) · [版本对比](docs/REGRESSION.md) · [路线图](ROADMAP.md)
+- [独立 QA](qa/README.md) · [v0.5.0 发布与平台验收](https://github.com/xiali1443/VerityGate/releases/tag/v0.5.0) · [v0.4.0 独立验收](qa/V0.4.0.md) · [版本对比](docs/REGRESSION.md) · [路线图](ROADMAP.md)
 
-> [v0.5.0 平台矩阵](https://github.com/xiali1443/ShipReady/actions/runs/50675719226) 验证过 Windows 2025、Ubuntu 22.04 原生启动及 Linux Docker Compose。每个版本的实际验证范围以其发布记录为准；Mock 的真实浏览器结果不等于真实模型已接通。
+> [v0.5.0 平台矩阵](https://github.com/xiali1443/VerityGate/actions/runs/50675719226) 验证过 Windows 2025、Ubuntu 22.04 原生启动及 Linux Docker Compose。每个版本的实际验证范围以其发布记录为准；Mock 的真实浏览器结果不等于真实模型已接通。

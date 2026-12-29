@@ -14,13 +14,13 @@ import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from shipready import local_analysis as la, v2_analysis as api
-from shipready.model_gateway import GatewayError, GatewaySettings
+from veritygate import local_analysis as la, v2_analysis as api
+from veritygate.model_gateway import GatewayError, GatewaySettings
 
-ENV = {"SHIPREADY_LIVE_ENABLED": "1", "SHIPREADY_API_BASE_URL": "http://127.0.0.1:11434/v1",
-       "SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP": "1", "SHIPREADY_MODEL": la.MODEL,
-       "SHIPREADY_API_KEY": "synthetic-local-credential", "SHIPREADY_MODEL_MAX_TOKENS": "512",
-       "SHIPREADY_MODEL_TIMEOUT_S": "2", "SHIPREADY_MODEL_TOKEN_FIELD": "max_tokens"}
+ENV = {"VERITYGATE_LIVE_ENABLED": "1", "VERITYGATE_API_BASE_URL": "http://127.0.0.1:11434/v1",
+       "VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP": "1", "VERITYGATE_MODEL": la.MODEL,
+       "VERITYGATE_API_KEY": "synthetic-local-credential", "VERITYGATE_MODEL_MAX_TOKENS": "512",
+       "VERITYGATE_MODEL_TIMEOUT_S": "2", "VERITYGATE_MODEL_TOKEN_FIELD": "max_tokens"}
 DATA = {"case_id": "case_1", "observations": [{"expected": 5500,"actual": 2125,"status":"FAIL","evidence_ids":["e1"]}],
         "evidence": [{"id":"e1","kind":"screenshot"}], "candidates": [{"ref_id":"s1", "snippet":"return qty * price"}]}
 RESULT = {"facts":[{"text":"费用少计","evidence_ids":["e1"]}],
@@ -69,7 +69,7 @@ class ModelValidation(unittest.IsolatedAsyncioTestCase):
                 raise httpx.ReadTimeout("synthetic")
             with self.assertRaises(GatewayError):
                 await la.request_local(settings,"T3",DATA,transport=httpx.MockTransport(timed_out))
-        with patch.dict(os.environ, {**ENV,"SHIPREADY_API_BASE_URL":"https://invalid.example/v1"}):
+        with patch.dict(os.environ, {**ENV,"VERITYGATE_API_BASE_URL":"https://invalid.example/v1"}):
             with self.assertRaises(GatewayError):
                 la.LocalSettings.configured()
 
@@ -129,7 +129,7 @@ class AdvisoryLifecycle(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.env=patch.dict(os.environ,{**ENV,"SHIPREADY_DATA_DIR":self.temp.name})
+        self.env=patch.dict(os.environ,{**ENV,"VERITYGATE_DATA_DIR":self.temp.name})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.projects=patch.object(api,"_project",side_effect=lambda p,r=None:{"project_id":p,"revision":r or "rev1","content_digest":"same"})
@@ -195,7 +195,7 @@ class AdvisoryLifecycle(unittest.TestCase):
 
 
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_AI04_INTEGRATION") == "1", "Run explicitly with real sandboxed Chromium")
+@unittest.skipUnless(os.environ.get("VERITYGATE_AI04_INTEGRATION") == "1", "Run explicitly with real sandboxed Chromium")
 class RealApiAdvisoryIntegration(unittest.TestCase):
     """Public synthetic A/B; real API + browser evidence + simulated model HTTP.
 
@@ -203,15 +203,15 @@ class RealApiAdvisoryIntegration(unittest.TestCase):
     """
     def test_real_failure_source_advice_and_draft(self):
         import base64
-        from shipready.api import create_app
+        from veritygate.api import create_app
         from qa.upgrade.scenarios import files
         from unittest.mock import patch
-        env = {**ENV, "SHIPREADY_MODEL_MAX_TOKENS": "896", "SHIPREADY_REQUIRE_BROWSER": "1"}
+        env = {**ENV, "VERITYGATE_MODEL_MAX_TOKENS": "896", "VERITYGATE_REQUIRE_BROWSER": "1"}
         provider_calls = []
         real_adapter = la.request_local
 
         def response(request, task):
-            self.assertEqual(str(request.url), ENV["SHIPREADY_API_BASE_URL"] + "/chat/completions")
+            self.assertEqual(str(request.url), ENV["VERITYGATE_API_BASE_URL"] + "/chat/completions")
             outbound = json.loads(request.content)
             data = json.loads(outbound["messages"][1]["content"])
             self.assertIn("待分析材料", outbound["messages"][0]["content"])
@@ -257,7 +257,7 @@ class RealApiAdvisoryIntegration(unittest.TestCase):
         def file_rows(variant):
             return [{"path":path,"content_base64":base64.b64encode(content).decode()} for path,content in files(variant).items()]
 
-        with tempfile.TemporaryDirectory(prefix="shipready-ai04-e2e-") as temp, patch.dict(os.environ,{**env,"SHIPREADY_DATA_DIR":temp}), TestClient(
+        with tempfile.TemporaryDirectory(prefix="veritygate-ai04-e2e-") as temp, patch.dict(os.environ,{**env,"VERITYGATE_DATA_DIR":temp}), TestClient(
             create_app(data_dir=Path(temp)),base_url="http://127.0.0.1"
         ) as client, patch.object(la,"request_local",side_effect=transport):
             def req(method,path,body=None,status=200):

@@ -1,7 +1,7 @@
-# ShipReady v2 接口契约（冻结版 1）
+# VerityGate v2 接口契约（冻结版 1）
 
 ## 范围与持久化
-v1 原始 /api/* 路由、SQLite schema 2 和历史数据均保留。v2 增量路由均由 API 主控统一挂载 /api/v2；每个模块 router=APIRouter() 不预设 prefix。v2 使用同一配置 SHIPREADY_DATA_DIR 下的独立 upgrade.sqlite3，新建各自前缀的表，事务负责各自记录。文件快照/证据以项目、版本和运行单向绑定。测试必须设置独立临时数据目录；禁止读取/写入正式 var 进行验收。使用 v2_common.data_dir(), connect(), utc_now(), new_id(prefix), error(status,code,detail,field=None)。connect 返回 sqlite3.Connection，调用方必须关闭。
+v1 原始 /api/* 路由、SQLite schema 2 和历史数据均保留。v2 增量路由均由 API 主控统一挂载 /api/v2；每个模块 router=APIRouter() 不预设 prefix。v2 使用同一配置 VERITYGATE_DATA_DIR 下的独立 upgrade.sqlite3，新建各自前缀的表，事务负责各自记录。文件快照/证据以项目、版本和运行单向绑定。测试必须设置独立临时数据目录；禁止读取/写入正式 var 进行验收。使用 v2_common.data_dir(), connect(), utc_now(), new_id(prefix), error(status,code,detail,field=None)。connect 返回 sqlite3.Connection，调用方必须关闭。
 
 所有请求以本机明确有权的合成测试项目为前提；默认零模型调用。时区为 UTC；路径相对于不可变的项目快照；行号为 1 起始、两端包含。
 
@@ -39,11 +39,11 @@ v2 错误统一包含 code、detail、request_id 和可选 field。400/404/409/4
 
 ## 已确认字段与模块连接（各领域交付后的精确补充）
 
-01 模块 shipready.v2_projects。ProjectRevision 附 name、created_at、ignored:[{path,reason}]、can_run、missing、asset_root、service:{base_url,path_prefix,allowed_methods,authorized}，版本差异 {added:[path],deleted:[path],changed:[path]}。不可变同内容快照可拥有不同 revision 签发号，但 content_digest 必须相同；可回到旧版本，不覆盖旧文件。
+01 模块 veritygate.v2_projects。ProjectRevision 附 name、created_at、ignored:[{path,reason}]、can_run、missing、asset_root、service:{base_url,path_prefix,allowed_methods,authorized}，版本差异 {added:[path],deleted:[path],changed:[path]}。不可变同内容快照可拥有不同 revision 签发号，但 content_digest 必须相同；可回到旧版本，不覆盖旧文件。
 
-02 模块 shipready.v2_cases 和 shipready.v2_runs。steps 的核心字段 step_id、action、target（{test_id} 或 {role,name}）、value、path；API 步骤包含 method；assertions 包含 assertion_id、kind、target、expected、step_id，金额断言以整数分计。oracle_source 必须非空并来自独立依据。观察的 status 采用大写 PASS/FAIL/UNVERIFIED/BLOCKED/CANCELLED。金额差额通过 difference 字段返回。
+02 模块 veritygate.v2_cases 和 veritygate.v2_runs。steps 的核心字段 step_id、action、target（{test_id} 或 {role,name}）、value、path；API 步骤包含 method；assertions 包含 assertion_id、kind、target、expected、step_id，金额断言以整数分计。oracle_source 必须非空并来自独立依据。观察的 status 采用大写 PASS/FAIL/UNVERIFIED/BLOCKED/CANCELLED。金额差额通过 difference 字段返回。
 
-03 模块 shipready.v2_source。source:
+03 模块 veritygate.v2_source。source:
 ```json
 {"run_id":"run_x","project_id":"project_x","revision":"rev_x","source_binding":"verified","source_refs":[],"limitations":[],"candidate_only":true,"candidates":[]}
 ```
@@ -53,7 +53,7 @@ impact:
 ```
 候选不是已证明根因。复测必须创建新运行记录。
 
-04 模块 shipready.v2_analysis + local_analysis。GET/PUT /projects/{id}/analysis-authorization，POST /analysis/preview，POST /analysis（202），GET /analysis/{job_id}，POST /analysis/{job_id}/cancel，GET /analysis?run_id=&project_id=。list_analysis(run_id) 仅读取已保存结果，绝不触发推理。启动/关闭恢复钩子与浏览器队列独立。
+04 模块 veritygate.v2_analysis + local_analysis。GET/PUT /projects/{id}/analysis-authorization，POST /analysis/preview，POST /analysis（202），GET /analysis/{job_id}，POST /analysis/{job_id}/cancel，GET /analysis?run_id=&project_id=。list_analysis(run_id) 仅读取已保存结果，绝不触发推理。启动/关闭恢复钩子与浏览器队列独立。
 
 ## v2 报告
 

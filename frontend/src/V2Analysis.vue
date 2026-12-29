@@ -189,7 +189,7 @@ function exportAgentRequest(){
  if(!agentConfirmed.value||!consent.value||!authReady.value||!auth.value?.authorized||!auth.value.sol_agent_enabled||!preview.value||!previewPayload.value||previewSignature.value!==signature.value)return
  const request={...previewPayload.value,provider:'sol_agent',cloud_consent:true,preview_digest:preview.value.preview_digest}
  const url=URL.createObjectURL(new Blob([JSON.stringify(request,null,2)],{type:'application/json'}))
- const link=document.createElement('a');link.href=url;link.download='shipready-agent-request.json';link.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+ const link=document.createElement('a');link.href=url;link.download='veritygate-agent-request.json';link.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
 function takeRules(job:Advice) {
  rules.value=JSON.stringify(job.rules,null,2);task.value='T2'

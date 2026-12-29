@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from fastapi.testclient import TestClient
-from shipready.api import create_app
+from veritygate.api import create_app
 from qa.runtime.harness import MODELS_OFF, req, case, run, step, text, assert_evidence
 
 HTML = """<!doctype html><html><form id="order">
@@ -19,7 +19,7 @@ f.addEventListener('submit', e=>{e.preventDefault();o.textContent='submitted';})
 document.querySelector('[data-testid=js]').onclick=()=>{o.textContent='changed';};
 </script></html>"""
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_REQUIRE_BROWSER")=="1","Real sandbox browser qualification")
+@unittest.skipUnless(os.environ.get("VERITYGATE_REQUIRE_BROWSER")=="1","Real sandbox browser qualification")
 def test_native_submit_is_blocked_but_js_button_is_not():
     with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, MODELS_OFF):
         with TestClient(create_app(data_dir=Path(td)),base_url="http://127.0.0.1",client=("127.0.0.1",40220)) as c:

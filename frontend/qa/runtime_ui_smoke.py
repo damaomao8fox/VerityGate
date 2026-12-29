@@ -23,7 +23,7 @@ def exercise(base):
     errors = []
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
-            executable_path=os.environ["SHIPREADY_CHROMIUM_EXECUTABLE"],
+            executable_path=os.environ["VERITYGATE_CHROMIUM_EXECUTABLE"],
             chromium_sandbox=True, args=["--disable-dev-shm-usage"])
         page = browser.new_page(viewport={"width":1440,"height":900},accept_downloads=True)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -198,14 +198,14 @@ def exercise(base):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="shipready-runtime-ui-") as data:
+    with tempfile.TemporaryDirectory(prefix="veritygate-runtime-ui-") as data:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0))
             port=sock.getsockname()[1]
         base=f"http://127.0.0.1:{port}"
-        env={**os.environ,"SHIPREADY_DATA_DIR":data,"SHIPREADY_REQUIRE_BROWSER":"1","PYTHONDONTWRITEBYTECODE":"1","SHIPREADY_SOL_AGENT_ENABLED":"1","SHIPREADY_API_BASE_URL":"","SHIPREADY_API_KEY":"","SHIPREADY_MODEL":""}
+        env={**os.environ,"VERITYGATE_DATA_DIR":data,"VERITYGATE_REQUIRE_BROWSER":"1","PYTHONDONTWRITEBYTECODE":"1","VERITYGATE_SOL_AGENT_ENABLED":"1","VERITYGATE_API_BASE_URL":"","VERITYGATE_API_KEY":"","VERITYGATE_MODEL":""}
         with (Path(data)/"server.log").open("wb") as log:
-            server=subprocess.Popen([sys.executable,"-m","uvicorn","shipready.api:app","--host","127.0.0.1","--port",str(port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
+            server=subprocess.Popen([sys.executable,"-m","uvicorn","veritygate.api:app","--host","127.0.0.1","--port",str(port)],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
             try:
                 for _ in range(200):
                     try:

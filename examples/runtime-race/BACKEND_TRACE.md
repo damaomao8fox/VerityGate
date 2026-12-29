@@ -3,7 +3,7 @@
 The old A/B/C service remains unchanged. The independent new
 `instrumented_server.py` voluntarily imports the backend tracing SDK and
 installs it with a fixed low-sensitivity span-name allowlist. Explicitly launch
-it as an independent loopback FastAPI service from the ShipReady Python
+it as an independent loopback FastAPI service from the VerityGate Python
 environment. It is never executed automatically from an imported snapshot.
 
 The original rapid-switch UI and A/B/C JS are reused, but the new service

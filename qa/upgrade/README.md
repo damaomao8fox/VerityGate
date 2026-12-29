@@ -1,4 +1,4 @@
-# ShipReady v2 独立 QA 验收
+# VerityGate v2 独立 QA 验收
 
 `BASELINE.md` 是开发前原版实测（旧 fixture 金额修正副本未修改原文件）。原始观察和截图保留在独立私有证据中，不随公开源码发布。`RESULTS.md` 是本次升级后的实测汇总。`public_oracle.json` 是手工独立预期；`examples/upgrade/A|B|C` 是公开合成静态样例。A/B/C 样例在 sandbox Chromium 上独立实测合计、CSV、刷新、重复提交及窄屏均符合其预期；此项只验证 fixture 本身，不代表升级产品通过。
 
@@ -7,10 +7,10 @@
 PowerShell（不要运行启动器，以免触发联网安装）：
 
 ```powershell
-$env:SHIPREADY_DATA_DIR = Join-Path ([IO.Path]::GetTempPath()) ("shipready-qa-" + [guid]::NewGuid().ToString("N"))
+$env:VERITYGATE_DATA_DIR = Join-Path ([IO.Path]::GetTempPath()) ("veritygate-qa-" + [guid]::NewGuid().ToString("N"))
 $env:PYTHONDONTWRITEBYTECODE = "1"
-$env:SHIPREADY_REQUIRE_BROWSER = "1"
-$env:SHIPREADY_UPGRADE_QA = "1"
+$env:VERITYGATE_REQUIRE_BROWSER = "1"
+$env:VERITYGATE_UPGRADE_QA = "1"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_upgrade_e2e.py' -v
 ```
 

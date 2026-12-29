@@ -2,7 +2,7 @@
 import argparse
 import asyncio
 import json
-from shipready import sol
+from veritygate import sol
 
 
 def examples():

@@ -12,9 +12,9 @@ from pathlib import Path
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
-from shipready.v2_common import request_scope
-from shipready.v2_knowledge import validate_requirement_refs
+from veritygate.api import create_app
+from veritygate.v2_common import request_scope
+from veritygate.v2_knowledge import validate_requirement_refs
 
 
 class KnowledgeTests(unittest.TestCase):

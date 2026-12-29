@@ -68,7 +68,7 @@ let refreshing:number|undefined
 let loadToken=0
 const confirmScenarioIsolation=ref(false)
 const serviceScope=computed(()=>project.value?.mode==='service'||project.value?.mode==='combined')
-const generatedCase=(c:CaseVersion)=>typeof c.oracle_source==='object'&&c.oracle_source!==null&&c.oracle_source.kind==='shipready_scenario_v1'
+const generatedCase=(c:CaseVersion)=>typeof c.oracle_source==='object'&&c.oracle_source!==null&&c.oracle_source.kind==='veritygate_scenario_v1'
 const generatedScenarioSelected=computed(()=>serviceScope.value&&approved.value.some(c=>validSelection.value.includes(c.case_id)&&generatedCase(c)))
 watch([projectId,revisionId,()=>selectedCaseIds.value.join('|')],()=>{confirmScenarioIsolation.value=false})
 const canRun=computed(()=>!!project.value?.can_run&&validSelection.value.length>0&&validSelection.value.length<=30&&!busy.value&&!scopeLoading.value&&(!generatedScenarioSelected.value||confirmScenarioIsolation.value))
@@ -314,7 +314,7 @@ onUnmounted(()=>{++scope;++loadToken;++runToken;++revisionToken;++fileToken;++hi
     <section v-if="scopeLoading" class="v2-panel" role="status">正在读取所选项目…</section>
     <V2Environment v-else-if="section==='environment'" :key="projectId" :project-id="projectId"/>
     <template v-else-if="!project">
-     <section class="v2-panel v2-empty"><p class="eyebrow">SHIPREADY / V2</p><h1>从项目快照开始，以真实证据验收。</h1><p>导入多文件目录、ZIP、单页或登记本机服务，编写独立断言并人工批准。运行结果固定到版本，失败可定位源码、解释影响并复测。</p><button class="button button-main" @click="projectImport?.open()">导入第一个项目</button><p class="v2-muted">原有内置样例、单页项目和运行历史在经典工作台继续使用。</p></section>
+     <section class="v2-panel v2-empty"><p class="eyebrow">VERITYGATE / V2</p><h1>从项目快照开始，以真实证据验收。</h1><p>导入多文件目录、ZIP、单页或登记本机服务，编写独立断言并人工批准。运行结果固定到版本，失败可定位源码、解释影响并复测。</p><button class="button button-main" @click="projectImport?.open()">导入第一个项目</button><p class="v2-muted">原有内置样例、单页项目和运行历史在经典工作台继续使用。</p></section>
     </template>
     <template v-else>
      <header class="v2-project-header"><p class="eyebrow">PROJECT / {{ modes[project.mode] }}</p><div class="v2-row v2-between"><h1>{{project.name}}</h1><span class="badge" :data-tone="project.source_binding==='verified'?'pass':'warn'">{{project.source_binding==='verified'?'快照已验证':'运行绑定未验证'}}</span></div><p class="v2-muted v2-wrap">当前目标：{{project.revision}} · {{project.revision===latest?.revision?'最新快照':'历史快照'}}</p></header>
@@ -335,7 +335,7 @@ onUnmounted(()=>{++scope;++loadToken;++runToken;++revisionToken;++fileToken;++hi
      </template>
      <template v-if="section==='cases'">
       <V2Scenarios :key="projectId+':'+revisionId" :project="project" :run-id="run?.revision===revisionId?run.run_id:null" @draft-created="saved"/>
-      <section class="v2-panel"><div class="v2-row v2-between"><h2>独立用例规则</h2><span class="badge">{{approved.length}} 已批准 / {{cases.length}} 用例</span></div><p class="v2-muted">草稿不能执行；必须依据独立需求及预期值人工批准。任何修改派生新版本，历史规则仍可追溯。</p><div class="v2-row v2-actions"><button class="button button-main" @click="newCase()">创建用例草稿</button><button class="button button-quiet" @click="bulkOpen">批量导入 JSON</button><a class="button button-quiet" :href="v2+'/cases/export'+query({project_id:projectId})" download="shipready-cases.json">导出 JSON</a><button class="button button-quiet" @click="analyze()">AI 起草需求及用例</button></div>
+      <section class="v2-panel"><div class="v2-row v2-between"><h2>独立用例规则</h2><span class="badge">{{approved.length}} 已批准 / {{cases.length}} 用例</span></div><p class="v2-muted">草稿不能执行；必须依据独立需求及预期值人工批准。任何修改派生新版本，历史规则仍可追溯。</p><div class="v2-row v2-actions"><button class="button button-main" @click="newCase()">创建用例草稿</button><button class="button button-quiet" @click="bulkOpen">批量导入 JSON</button><a class="button button-quiet" :href="v2+'/cases/export'+query({project_id:projectId})" download="veritygate-cases.json">导出 JSON</a><button class="button button-quiet" @click="analyze()">AI 起草需求及用例</button></div>
        <p v-if="!cases.length" class="v2-muted">暂无用例；先创建或导入草稿。</p>
        <article class="v2-subpanel" v-for="item in cases" :key="item.case_id">
         <div class="v2-row v2-between"><h3>{{item.title}} · v{{item.case_version}}</h3><span class="badge" :data-tone="tone(item.review_state)">{{statusLabel(item.review_state)}}</span></div>

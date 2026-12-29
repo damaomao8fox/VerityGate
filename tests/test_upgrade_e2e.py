@@ -1,6 +1,6 @@
 """G01-G13 independent upgraded HTTP contract tests (real Chromium).
 
-Run explicitly with SHIPREADY_UPGRADE_QA=1 after all v2 routers are mounted.
+Run explicitly with VERITYGATE_UPGRADE_QA=1 after all v2 routers are mounted.
 No production var, external URL, or existing user's model is contacted.
 """
 from __future__ import annotations
@@ -37,12 +37,12 @@ def all_dicts(value):
         for child in value: yield from all_dicts(child)
 
 
-@unittest.skipUnless(os.environ.get("SHIPREADY_UPGRADE_QA") == "1", "Explicit integrated v2 run required; not an acceptance pass")
+@unittest.skipUnless(os.environ.get("VERITYGATE_UPGRADE_QA") == "1", "Explicit integrated v2 run required; not an acceptance pass")
 class UpgradeE2E(unittest.TestCase):
     def setUp(self):
-        from shipready.api import create_app
-        self.data = Path(tempfile.mkdtemp(prefix="shipready-qa-v2-"))
-        self.env = patch.dict(os.environ, {"SHIPREADY_DATA_DIR": str(self.data), "SHIPREADY_LIVE_ENABLED": "0", "SHIPREADY_REQUIRE_BROWSER":"1"})
+        from veritygate.api import create_app
+        self.data = Path(tempfile.mkdtemp(prefix="veritygate-qa-v2-"))
+        self.env = patch.dict(os.environ, {"VERITYGATE_DATA_DIR": str(self.data), "VERITYGATE_LIVE_ENABLED": "0", "VERITYGATE_REQUIRE_BROWSER":"1"})
         self.env.start(); self.addCleanup(self.env.stop)
         self.client = TestClient(create_app(data_dir=self.data)); self.client.__enter__(); self.addCleanup(self._close_client)
         print(f"\nQA isolated data: {self.data}")
@@ -369,7 +369,7 @@ class UpgradeE2E(unittest.TestCase):
             def log_message(inner,*unused): pass
         server=ThreadingHTTPServer(("127.0.0.1",0),ModelStub); Thread(target=server.serve_forever,daemon=True).start()
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
-        settings={"SHIPREADY_LIVE_ENABLED":"1","SHIPREADY_API_KEY":"ollama","SHIPREADY_MODEL":"qwen3.5:9b-q4_K_M","SHIPREADY_API_BASE_URL":f"http://127.0.0.1:{server.server_port}/v1","SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP":"1","SHIPREADY_MODEL_TIMEOUT_S":"1","SHIPREADY_MODEL_MAX_TOKENS":"320","SHIPREADY_MODEL_TOKEN_FIELD":"max_tokens"}
+        settings={"VERITYGATE_LIVE_ENABLED":"1","VERITYGATE_API_KEY":"ollama","VERITYGATE_MODEL":"qwen3.5:9b-q4_K_M","VERITYGATE_API_BASE_URL":f"http://127.0.0.1:{server.server_port}/v1","VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP":"1","VERITYGATE_MODEL_TIMEOUT_S":"1","VERITYGATE_MODEL_MAX_TOKENS":"320","VERITYGATE_MODEL_TOKEN_FIELD":"max_tokens"}
         with patch.dict(os.environ,settings):
             p=self.create_project(files("A")); pid=p["project_id"]
             endpoint=f"/projects/{pid}/analysis-authorization"
@@ -403,19 +403,19 @@ class UpgradeE2E(unittest.TestCase):
             self.assertEqual(len(calls),before)
             # Non-loopback misconfiguration is blocked before network access.
             self.req("PUT",endpoint,{"authorized":True})
-            with patch.dict(os.environ,{"SHIPREADY_API_BASE_URL":"https://example.invalid/v1"}):
+            with patch.dict(os.environ,{"VERITYGATE_API_BASE_URL":"https://example.invalid/v1"}):
                 denied=self.req("POST","/analysis",req,status=202)
                 self.assertEqual(denied["status"],"blocked")
             self.assertEqual(len(calls),before)
 
     def test_G10_cancel_replay_project_isolation_restart(self):
         """Controlled non-finishing executor tests lifecycle, never browser PASS."""
-        from shipready.api import create_app
+        from veritygate.api import create_app
         async def hold(*args,**kwargs): await asyncio.sleep(30)
         p1=self.create_project(files("A")); p2=self.create_project(files("B")); pid=p1["project_id"]
         d=self.req("POST","/cases",case_definitions(pid)["dashboard"],status=201); cid=d["case_id"]
         self.req("POST",f"/cases/{cid}/approve",{})
-        with patch("shipready.v2_execution.execute_cases",new=hold):
+        with patch("veritygate.v2_execution.execute_cases",new=hold):
             initial=self.req("POST","/runs",{"project_id":pid,"revision":p1["revision"],"case_ids":[cid]},status=202)
             rid=initial["run_id"]
             cancelled=self.req("POST",f"/runs/{rid}/cancel",{})
@@ -502,7 +502,7 @@ class UpgradeE2E(unittest.TestCase):
             def log_message(inner,*unused): pass
         server=ThreadingHTTPServer(("127.0.0.1",0),ModelStub); Thread(target=server.serve_forever,daemon=True).start()
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
-        settings={"SHIPREADY_LIVE_ENABLED":"1","SHIPREADY_API_KEY":"ollama","SHIPREADY_MODEL":"qwen3.5:9b-q4_K_M","SHIPREADY_API_BASE_URL":f"http://127.0.0.1:{server.server_port}/v1","SHIPREADY_MODEL_ALLOW_LOOPBACK_HTTP":"1","SHIPREADY_MODEL_TIMEOUT_S":"4","SHIPREADY_MODEL_MAX_TOKENS":"320","SHIPREADY_MODEL_TOKEN_FIELD":"max_tokens"}
+        settings={"VERITYGATE_LIVE_ENABLED":"1","VERITYGATE_API_KEY":"ollama","VERITYGATE_MODEL":"qwen3.5:9b-q4_K_M","VERITYGATE_API_BASE_URL":f"http://127.0.0.1:{server.server_port}/v1","VERITYGATE_MODEL_ALLOW_LOOPBACK_HTTP":"1","VERITYGATE_MODEL_TIMEOUT_S":"4","VERITYGATE_MODEL_MAX_TOKENS":"320","VERITYGATE_MODEL_TOKEN_FIELD":"max_tokens"}
         with patch.dict(os.environ,settings):
             self.req("PUT",f"/projects/{pid}/analysis-authorization",{"authorized":True})
             req={"project_id":pid,"revision":b["revision"],"run_id":rid,"case_id":cid,"task":"T3"}

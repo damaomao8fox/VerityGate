@@ -15,9 +15,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from shipready.api import create_app
-from shipready.data_lock import DataDirectoryBusyError, DataDirectoryLockError, LOCK_NAME, hold_data_directory
-from shipready.db import RunStore
+from veritygate.api import create_app
+from veritygate.data_lock import DataDirectoryBusyError, DataDirectoryLockError, LOCK_NAME, hold_data_directory
+from veritygate.db import RunStore
 
 
 class DataDirectoryLockTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class DataDirectoryLockTests(unittest.TestCase):
         with TestClient(create_app(data_dir=self.data)) as first:
             with (
                 patch.object(RunStore, "initialize", side_effect=AssertionError("accessed busy storage")),
-                self.assertRaisesRegex(DataDirectoryBusyError, "already in use.*SHIPREADY_DATA_DIR"),
+                self.assertRaisesRegex(DataDirectoryBusyError, "already in use.*VERITYGATE_DATA_DIR"),
             ):
                 with TestClient(create_app(data_dir=self.data / ".." / "data")):
                     self.fail("two application lifespans owned the same data directory")
@@ -97,7 +97,7 @@ from pathlib import Path
 import sys
 import time
 from fastapi.testclient import TestClient
-from shipready.api import create_app
+from veritygate.api import create_app
 
 async def verifier(fixture, mode, directory, emit):
     if fixture == "faulty":
