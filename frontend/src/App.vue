@@ -413,7 +413,7 @@ onUnmounted(() => { ++revision; ++historyRequest; stopStream() })
     <header class="topbar">
       <div class="brand">
         <span class="brand-logomark"><Icon name="logo" :size="24"/></span>
-        <div><strong>Ship<span>Ready</span></strong><span class="brand-caption">软件交付验收</span></div>
+        <div><strong>Verity<span>Gate</span></strong><span class="brand-caption">软件交付验收</span></div>
       </div>
       <span class="header-slash" aria-hidden="true">/</span>
       <div class="workspace-title"><Icon name="layers" :size="15"/> 本地工作台</div>
