@@ -22,7 +22,7 @@ onMounted(refresh)
 <template>
  <section class="v2-panel">
   <div class="v2-row v2-between"><h2>运行环境自检</h2><button class="button button-quiet" :disabled="busy" @click="refresh">{{busy?'检查中…':'刷新只读检查'}}</button></div>
-  <p class="v2-muted">只检查当前 VerityGate 实例，不执行导入的代码，不拨打模型服务、不启动浏览器，也不占用业务端口。</p>
+  <p class="v2-muted">只检查当前验真关实例，不执行导入的代码，不拨打模型服务、不启动浏览器，也不占用业务端口。</p>
   <p v-if="error" class="v2-error" role="alert">{{error}}</p>
   <div v-if="state"><p class="v2-muted">{{state.platform}} · {{formatDate(state.checked_at)}} · 仅只读检查</p>
    <div class="v2-list-row" v-for="item in state.checks" :key="item.check"><div><strong>{{names[item.check]||item.check}}</strong><small>{{reason[item.reason]||item.reason}} {{item.version||''}} {{item.checked!==undefined?'· '+item.checked+' 项':''}}</small><small v-if="item.failing?.length">缺失/不符：{{item.failing.join('、')}}</small></div><span class="badge" :data-tone="item.status==='PASS'?'pass':item.status==='BLOCKED'?'fail':'warn'">{{labels[item.status]||item.status}}</span></div>

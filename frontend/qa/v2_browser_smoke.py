@@ -110,8 +110,11 @@ def exercise(base):
         page.on("pageerror",lambda err:errors.append(str(err)))
         try:
             page.goto(base)
+            expect(page).to_have_title("验真关（VerityGate）· 交付验收工作台")
+            expect(page.get_by_role("banner").locator(".brand-caption")).to_have_text("验真关 · 经典工作台")
             expect(page.get_by_role("heading",name="交付结论，要有证据。")).to_be_visible()
             page.get_by_role("button",name="升级工作台").click()
+            expect(page.get_by_role("banner").locator(".brand-caption")).to_have_text("验真关 · 升级工作台")
             expect(page.get_by_role("heading",name="从项目快照开始，以真实证据验收。")).to_be_visible()
             a=selected_project(page,"A")
             case=create_case(page)

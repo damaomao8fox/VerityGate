@@ -16,6 +16,7 @@ from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, Response
 from starlette.exceptions import HTTPException
 
+from . import DISPLAY_NAME
 from .report_exports import _literal, _markdown, report_pdf
 from .v2_common import error
 
@@ -457,14 +458,14 @@ def _render_html(report: dict[str, Any]) -> str:
         if key not in dict(_RUNTIME_SECTIONS) or report["diagnostics"].get(key) is not None)
     return f"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VerityGate v2 · 验收报告</title>
+<title>{DISPLAY_NAME} v2 · 验收报告</title>
 <style>
 :root{{color-scheme:light dark}} body{{font:16px/1.6 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}}
 h1,h2{{line-height:1.2}}a{{color:#328bc7;overflow-wrap:anywhere}} table{{border-collapse:collapse;width:100%}}
 th,td{{text-align:left;vertical-align:top;border:1px solid #84909a;padding:.75rem}}small{{display:block}}
 pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-width:50rem;font:inherit}}.table{{overflow:auto}}
 </style>
-<h1>VerityGate v2 功能验收报告</h1>
+<h1>{DISPLAY_NAME} v2 功能验收报告</h1>
 <p><strong>本次报告：{e(report['report_functional_status'])}</strong>　历史保存：{e(report['saved_functional_status'])}</p>
 <p>运行 ID：{e(report['run_id'])}<br>项目：{e(report.get('project_id'))}<br>版本：{e(report.get('revision'))}</p>
 <p>功能结论来自独立规则与实际证据；本报告重新核对证据文件。源码候选、影响和 AI 建议均不是实测裁决。</p>
@@ -475,7 +476,7 @@ pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-width:50rem;font:inherit}}.
 
 
 def _render_fix_tasks(report: dict[str, Any]) -> str:
-    rows = ["# VerityGate v2 · FIX_TASKS", "",
+    rows = [f"# {DISPLAY_NAME} v2 · FIX_TASKS", "",
             f"- 运行：{_markdown(report['run_id'])}",
             f"- 历史功能状态：{_markdown(report['saved_functional_status'])}",
             f"- 报告证据校验后状态：{_markdown(report['report_functional_status'])}", "",
@@ -535,7 +536,7 @@ def v2_compare_markdown(run_id: str, baseline_run_id: str | None = None, baselin
         error(422, "BASELINE_REQUIRED", "请选择基准运行。")
     services = _run_services()
     comparison = services.compare_runs(run_id, baseline_id)
-    rows = ["# VerityGate v2 · 版本对比", "",
+    rows = [f"# {DISPLAY_NAME} v2 · 版本对比", "",
             f"- 基准运行：{_markdown(comparison.get('baseline_run_id', baseline_id))}",
             f"- 当前运行：{_markdown(comparison.get('current_run_id', run_id))}",
             f"- 对比状态：{_markdown(comparison.get('status', 'UNVERIFIED'))}", "",

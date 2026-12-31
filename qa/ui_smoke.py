@@ -79,7 +79,7 @@ def main() -> int:
                 with page.expect_popup() as opened:
                     page.get_by_role('link', name='HTML 报告').click()
                 report = opened.value
-                expect(report.get_by_role('heading', name='VerityGate verification report')).to_be_visible()
+                expect(report.get_by_role('heading', name='验真关（VerityGate） · 功能验收报告')).to_be_visible()
                 expect(report.get_by_text(f'Run: {run_id}', exact=False)).to_be_visible()
                 report.close()
                 with page.expect_download() as downloaded:

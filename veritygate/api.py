@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__
+from . import DISPLAY_NAME, __version__
 from .data_lock import hold_data_directory
 from .db import ACTIVE, TERMINAL, RunStore
 from .v2_common import request_scope
@@ -615,7 +615,7 @@ def _run_report(run: dict[str, Any]) -> str:
     return f"""<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VerityGate · {e(run['fixture'])} · {e(run['status'])}</title>
+<title>{DISPLAY_NAME} · {e(run['fixture'])} · {e(run['status'])}</title>
 <style>
   :root {{ color-scheme: light dark; }}
   body {{ max-width: 1060px; margin: 2.5rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui }}
@@ -623,7 +623,7 @@ def _run_report(run: dict[str, Any]) -> str:
   table {{ border-collapse: collapse; width: 100% }} th,td {{ text-align:left; vertical-align:top; padding:.75rem;border:1px solid #84909a }}
   td {{ overflow-wrap:anywhere;min-width:7rem }} time {{ font-variant-numeric:tabular-nums }}
 </style>
-<h1>VerityGate verification report</h1>
+<h1>{DISPLAY_NAME} · 功能验收报告</h1>
 <p><strong>{e(run['status'])}</strong> · Fixture: {e(run['fixture'])} · Model requested: {e(run['model_mode'])}</p>
 <p>Run: {e(run['id'])}<br>Created: {e(run['created_at'])}</p>
 <p>{e(notice)}</p>
@@ -676,7 +676,7 @@ def create_app(
                     if tasks:
                         await asyncio.gather(*tasks, return_exceptions=True)
 
-    app = FastAPI(title="VerityGate", version=__version__, lifespan=lifespan)
+    app = FastAPI(title=DISPLAY_NAME, version=__version__, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
     app.add_middleware(_V2BoundedJsonMiddleware)
 

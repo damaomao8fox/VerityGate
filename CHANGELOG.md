@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Introduce the official Chinese product name 验真关 (VerityGate) across UI, report titles, Windows packaging source, and documentation. English technical identifiers and installed data paths are unchanged. Existing release binaries remain unchanged.
+
 ## 1.1.0
 - Reopen the built-in sample picker and run both samples with independent results.
 - Rename runs and confirm history deletion. Retry pending evidence cleanup on restart.

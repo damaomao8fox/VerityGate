@@ -9,6 +9,8 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from . import DISPLAY_NAME
+
 _VALID_EVIDENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _MD_META = re.compile(r"([\\\x60*_{}\[\]()#+~|!])")
 _MAX_CASES = 64
@@ -61,7 +63,7 @@ def fix_tasks_markdown(run: Mapping[str, Any]) -> str:
     observed = [case for case in cases if case.get("status") == "FAIL" and _case_evidence(case)]
     omitted = sum(case.get("status") == "FAIL" and not _case_evidence(case) for case in cases)
     out = [
-        "# VerityGate · FIX_TASKS",
+        f"# {DISPLAY_NAME} · FIX_TASKS",
         "",
         f"- Run: {_markdown(run.get('id'), 100) or '(unknown)'}",
         f"- Fixture: {_markdown(run.get('fixture'), 40) or '(unknown)'}",
@@ -132,7 +134,7 @@ def report_pdf(run: Mapping[str, Any]) -> bytes:
     payload = io.BytesIO()
     doc = SimpleDocTemplate(
         payload, pagesize=A4, rightMargin=48, leftMargin=48, topMargin=56, bottomMargin=52,
-        title="VerityGate · Functional Acceptance Report", author="VerityGate",
+        title=f"{DISPLAY_NAME} · Functional Acceptance Report", author=DISPLAY_NAME,
         subject="Run snapshot and observed functional results", pageCompression=1,
     )
     story = []
@@ -161,7 +163,7 @@ def report_pdf(run: Mapping[str, Any]) -> bytes:
     cases = _records(run.get("cases"), _MAX_CASES)
     counts = Counter(_one_line(case.get("status"), 40) or "UNKNOWN" for case in cases)
 
-    add("VERITYGATE / FUNCTIONAL QA", "eyebrow")
+    add(f"{DISPLAY_NAME} / FUNCTIONAL QA", "eyebrow")
     add("Acceptance report", "hero")
     add(f"Run: {ident}")
     add(f"Fixture: {fixture}    |    Verdict: {state}    |    Model mode: {mode}")
@@ -210,8 +212,8 @@ def report_pdf(run: Mapping[str, Any]) -> bytes:
         canvas.setStrokeColor(colors.HexColor("#D4DEE9"))
         canvas.line(48, 38, width - 48, 38)
         canvas.setFillColor(colors.HexColor(mild))
-        canvas.setFont("Helvetica", 8)
-        canvas.drawString(48, 26, "VerityGate | Evidence snapshot")
+        canvas.setFont(cid, 8)
+        canvas.drawString(48, 26, f"{DISPLAY_NAME} | Evidence snapshot")
         canvas.drawRightString(width - 48, 26, f"Page {canvas.getPageNumber()}")
         canvas.restoreState()
 

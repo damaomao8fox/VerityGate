@@ -9,16 +9,16 @@ using System.Threading;
 class App : Form {
     Process server;
     string root = AppDomain.CurrentDomain.BaseDirectory;
-    Label status = new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Text="正在启动 VerityGate…"};
+    Label status = new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Text="正在启动 验真关（VerityGate）…"};
     [STAThread] static void Main(string[] args) {
         using(var guard=new Mutex(false,"Local\\VerityGateDesktop")) {
-            if(!guard.WaitOne(0)){MessageBox.Show("VerityGate 已运行，请查看启动窗口。");return;}
+            if(!guard.WaitOne(0)){MessageBox.Show("验真关（VerityGate） 已运行，请查看启动窗口。");return;}
             Application.EnableVisualStyles();
             Application.Run(new App(args.Length>0 && args[0]=="--test"));
         }
     }
     App(bool test) {
-        Text="VerityGate";
+        Text="验真关（VerityGate）";
         ClientSize=new Size(380,112);
         StartPosition=FormStartPosition.CenterScreen;
         Controls.Add(status);

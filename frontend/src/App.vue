@@ -290,7 +290,7 @@ async function load() {
     liveConfigured.value = health.value.live_configured
     const count = health.value.pending_history_cleanup_count
     if (noticeVersion === cleanupNoticeVersion && typeof count === 'number')
-      cleanupNotice.value = count > 0 ? `有 ${count} 条已删除记录的证据尚未清理完。请释放文件占用并重启 VerityGate；若提示仍在，请查看服务日志。` : ''
+      cleanupNotice.value = count > 0 ? `有 ${count} 条已删除记录的证据尚未清理完。请释放文件占用并重启验真关；若提示仍在，请查看服务日志。` : ''
   }
   if (knownProjects.status === 'fulfilled') {
     projects.value = knownProjects.value
@@ -498,7 +498,7 @@ onUnmounted(() => { window.clearInterval(historyTimer); ++revision; ++historyReq
     <header class="topbar">
       <div class="brand">
         <span class="brand-logomark"><Icon name="logo" :size="24"/></span>
-        <div><strong>Verity<span>Gate</span></strong><span class="brand-caption">软件交付验收</span></div>
+        <div><strong>Verity<span>Gate</span></strong><span class="brand-caption">验真关 · 经典工作台</span></div>
       </div>
       <span class="header-slash" aria-hidden="true">/</span>
       <div class="workspace-title"><Icon name="layers" :size="15"/> 本地工作台</div>

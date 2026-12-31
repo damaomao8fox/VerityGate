@@ -1,11 +1,13 @@
-# VerityGate
+# 验真关（VerityGate）
 **AI 原生软件交付验收工作台 · Functional verification with runtime evidence**
 
-VerityGate 把软件功能验收跑成一条闭环：选择样例或导入自有项目 → 审核独立规则 → 运行 Playwright/登记的本地接口 → 复核证据与源码候选 → 变更影响、复测和报告。旧单页流程仍保留。它检查的不只是“按钮能点”，还包括刷新后数据是否真的还在、导出的 CSV 是否真的有数据、看板金额是否正确。
+验真关把软件功能验收跑成一条闭环：选择样例或导入自有项目 → 审核独立规则 → 运行 Playwright/登记的本地接口 → 复核证据与源码候选 → 变更影响、复测和报告。旧单页流程仍保留。它检查的不只是“按钮能点”，还包括刷新后数据是否真的还在、导出的 CSV 是否真的有数据、看板金额是否正确。
 
 ![v1.0 工作台实测：失败截图、实际结果和本地排查建议并排展示](docs/images/failure-review.png)
 
 ## 运行
+
+**Windows x64 安装包：** [下载 VerityGate v1.1.0](https://github.com/damaomao8fox/VerityGate/releases/tag/v1.1.0)。此版本发布于中文名启用之前，安装程序仍显示 VerityGate。
 
 从源码启动需要 Python 3.12、Node.js 22.12+ 和 npm，首次会下载依赖和 Playwright Chromium。使用 Compose 时，这些依赖由镜像提供。
 

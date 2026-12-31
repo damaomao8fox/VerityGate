@@ -98,6 +98,7 @@ class AdditiveContractTests(unittest.TestCase):
             self.assertEqual(report["case_qualifications"][0]["report_status"], "UNVERIFIED")
             self.assertEqual(saved["cases"][0]["status"], "FAIL")  # no mutation
             html = v2_reports._render_html(report)
+            self.assertIn("验真关（VerityGate）", html)
             self.assertIn("&lt;script&gt;not markup&lt;/script&gt;", html)
             self.assertNotIn("<script>not markup</script>", html)
             self.assertNotIn('href="evidence/proof_a"', html)

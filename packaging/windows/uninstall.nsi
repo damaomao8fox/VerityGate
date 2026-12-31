@@ -1,6 +1,6 @@
 Unicode true
 RequestExecutionLevel user
-Name "VerityGate"
+Name "验真关（VerityGate）"
 OutFile "BuildUninstaller.exe"
 SilentInstall silent
 SilentUnInstall silent

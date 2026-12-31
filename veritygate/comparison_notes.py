@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote
 
+from . import DISPLAY_NAME
 from .comparison import _project_proof
 
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -110,7 +111,7 @@ def comparison_markdown(result: Mapping[str, Any]) -> str:
     raw_cases = result.get("cases")
     cases = [item for item in raw_cases[:_MAX_CASES] if isinstance(item, Mapping)] if isinstance(raw_cases, list) else []
     out = [
-        "# VerityGate · 验收回归对比",
+        f"# {DISPLAY_NAME} · 验收回归对比",
         "",
         f"- 基线运行：{_escape(baseline_id, 128) or '未知'}",
         f"- 当前运行：{_escape(current_id, 128) or '未知'}",

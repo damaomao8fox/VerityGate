@@ -15,7 +15,7 @@ class Setup {
             return;
         }
         if(File.Exists(Path.Combine(target,"VerityGate.exe")) || File.Exists(Path.Combine(target,"inventory.txt")))
-            throw new IOException("请先卸载已安装的 VerityGate。需要保留数据时，请在清理提示中选择否。");
+            throw new IOException("请先卸载已安装的 验真关（VerityGate）。需要保留数据时，请在清理提示中选择否。");
         var moved = new System.Collections.Generic.List<string>();
         string old = Path.Combine(target,"uninstall.exe");
         string backup = stage + ".old";
@@ -51,8 +51,8 @@ class Setup {
         string root=Path.Combine(parent,"VerityGate");
         string target=Path.Combine(root,"app");
         string stage=Path.Combine(root,Guid.NewGuid().ToString("N"));
-        if(!test && MessageBox.Show("安装 VerityGate 到 "+target+" 并创建桌面快捷方式？","VerityGate | Windows x64",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-        Form form=new Form{Text="VerityGate",Width=390,Height=100,StartPosition=FormStartPosition.CenterScreen,ControlBox=false};
+        if(!test && MessageBox.Show("安装 验真关（VerityGate） 到 "+target+" 并创建桌面快捷方式？","验真关（VerityGate） | Windows x64",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        Form form=new Form{Text="验真关（VerityGate）",Width=390,Height=100,StartPosition=FormStartPosition.CenterScreen,ControlBox=false};
         ProgressBar bar=new ProgressBar{Dock=DockStyle.Fill};
         form.Controls.Add(bar);
         if(!test)form.Show();
@@ -82,7 +82,7 @@ class Setup {
             shortcut.WorkingDirectory=target;
             shortcut.Save();
             using(var reg=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\VerityGate")){
-                reg.SetValue("DisplayName","VerityGate (x64)");
+                reg.SetValue("DisplayName","验真关（VerityGate） (x64)");
                 reg.SetValue("DisplayVersion","1.1.0");
                 reg.SetValue("UninstallString","\""+Path.Combine(target,"uninstall.exe")+"\"");
             }
@@ -93,7 +93,7 @@ class Setup {
             if(Directory.Exists(stage) && !File.Exists(stage+".old")) {
                 try { Directory.Delete(stage,true); } catch(IOException) {}
             }
-            if(test)Console.Error.WriteLine(ex);else MessageBox.Show(ex.Message,"VerityGate");
+            if(test)Console.Error.WriteLine(ex);else MessageBox.Show(ex.Message,"验真关（VerityGate）");
         }
     }
 }
