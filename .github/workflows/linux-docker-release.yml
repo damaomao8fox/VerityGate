@@ -1,0 +1,71 @@
+name: Build verified Linux Docker release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release tag, for example v1.1.1 (dispatch on main at that same commit)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: docker-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 55
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify selected revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Build, save, reload and qualify the image
+        run: bash docker/build-linux-release.sh "$TAG" "$RUNNER_TEMP/release-out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docker-release-bundle
+          path: ${{ runner.temp }}/release-out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  attach:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Attach verified assets to draft only
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          # Confirm the remote tag still peels to the original build revision.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n docker-release-bundle --dir result
+          cd result
+          bundle="VerityGate-${TAG#v}-Linux-amd64-Docker.tar.gz"
+          sha256sum -c "$bundle.sha256"
+          gh release upload "$TAG" "$bundle" "$bundle.sha256" --repo "$GITHUB_REPOSITORY"
+          # Never publish the draft, overwrite assets or grant package registry access.

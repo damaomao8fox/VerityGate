@@ -5,8 +5,8 @@ using System.Windows.Forms;
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.Win32;
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.1")]
 class Setup {
     // A previous uninstall can leave local data, including files beside var.
     static void InstallFiles(string stage, string target) {
@@ -83,7 +83,7 @@ class Setup {
             shortcut.Save();
             using(var reg=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\VerityGate")){
                 reg.SetValue("DisplayName","验真关（VerityGate） (x64)");
-                reg.SetValue("DisplayVersion","1.1.0");
+                reg.SetValue("DisplayVersion","1.1.1");
                 reg.SetValue("UninstallString","\""+Path.Combine(target,"uninstall.exe")+"\"");
             }
             form.Hide();

@@ -1,17 +1,42 @@
-# 本机容器运行与验收
+# Linux Docker 部署：验真关（VerityGate）
 
 使用 Docker Engine 的 Linux 容器和 Docker Compose **2.24+**（可选 `.env` 需要此版本）。运行环境需支持在非管理员进程中创建 Chromium 沙箱所需的嵌套用户命名空间。Compose 是受支持的容器入口；裸 `docker run` 没有这里的运行设置。
 
+## 从 v1.1.1 源码构建
+
+在 [v1.1.1 发布页](https://github.com/damaomao8fox/VerityGate/releases/tag/v1.1.1) 下载源码 ZIP，解压并切换至包含 `Dockerfile` 和 `compose.yaml` 的目录。宿主机不必单独安装 Python、Node.js 或 Chromium；首次构建需要联网获取基础镜像和依赖。
+
 ```sh
-docker compose up --build --wait
-docker compose ps
-# 在本机打开 http://127.0.0.1:7860
-docker compose down
+docker compose -p veritygate up --build --wait
+docker compose -p veritygate ps
 ```
+
+打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)，先运行「标准样例」，再运行「缺陷样例」，打开报告检查结果与截图。若未就绪，可用 `docker compose -p veritygate logs --tail=100 veritygate` 查看日志。
+
+正常停用：
+
+```sh
+docker compose -p veritygate down
+```
+
+上面的项目名 `veritygate` 适合新部署。如已有旧版，请先备份，始终把 `-p veritygate` 换成原项目名，避免接入一份空数据卷。
 
 绑定地址固定为宿主机回环地址，不是公网部署。端口占用时，给 Compose 设置 `VERITYGATE_HOST_PORT`（默认 `7860`）。容器始终用镜像内的 Chromium 和 `/app/var/veritygate` 数据目录；宿主机的 Chromium 或数据路径配置不适用于容器。未设置 `.env` 仍可用 Mock 跑真实浏览器验收。Live 的密钥只应通过后端环境设置，不进镜像、前端或源码。不要公开包含密钥的 Compose 展开配置。
 
 `docker compose down` 保留 `veritygate-data` 命名卷，含 SQLite、离线项目和验收证据。用**同一个 Compose 项目名**重启可继续使用原数据；换文件夹或版本时，可用 `docker compose -p <原项目名> …` 固定项目名。不要为了更新或停机使用 `down -v`，它会删除命名卷。
+
+## 可选：加载已构建的 Linux amd64 镜像
+
+仅当 [v1.1.1 发布页](https://github.com/damaomao8fox/VerityGate/releases/tag/v1.1.1) 的 Assets 列出 `VerityGate-1.1.1-Linux-amd64-Docker.tar.gz` 时使用此方式；否则用上面的源码构建。该包适用于 x86_64 Linux，不能作为原生 ARM64 镜像使用。下载后核对发布页给出的 SHA-256，再在本机执行：
+
+```sh
+tar -xzf VerityGate-1.1.1-Linux-amd64-Docker.tar.gz
+cd VerityGate-1.1.1-Linux-amd64-Docker
+docker load -i image.tar
+docker compose -p veritygate up -d --wait
+```
+
+请保留包内的 `compose.yaml` 和 `docker/chromium-seccomp.json`；离线运行需要的不只是镜像。访问、停止和保留数据的方法与上文相同。
 
 ## Docker 发布验收
 

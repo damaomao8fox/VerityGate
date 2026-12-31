@@ -4,11 +4,11 @@
 
 ## 1. 启动后跑两个样例
 
-**Windows：** 从 [GitHub Releases](https://github.com/xiali1443/VerityGate/releases) 下载源码 ZIP 并完整解压。安装 Python 3.12 和 Node.js 22.12+（含 npm），双击 `Start-VerityGate.cmd`。首次启动需要联网下载依赖；完成后，本地功能验收无需联网。保持窗口开启，打开 [本机工作台](http://127.0.0.1:7860)。如需查看启动错误，从解压目录的 PowerShell 运行 `.\Start-VerityGate.cmd`。
+**Windows x64：** 从 [验真关 v1.1.1 发布页](https://github.com/damaomao8fox/VerityGate/releases/tag/v1.1.1) 下载并运行 `VerityGate-1.1.1-Setup-x64.exe`，用桌面快捷方式打开。若选择从源码运行，需安装 Python 3.12 和 Node.js 22.12+（含 npm），解压源码 ZIP 后双击 `Start-VerityGate.cmd`。保持启动窗口开启，打开 [本机工作台](http://127.0.0.1:7860)。
 
-**Linux / macOS：** 在解压目录运行 `bash ./start.sh`。**Docker Compose：** 使用 [支持 Chromium 沙箱的 Linux 容器环境](CONTAINER.md)，运行 `docker compose up --build --wait`，再打开同一个本机地址。Compose 以非 root 用户运行并保留 Chromium 沙箱；不能启用沙箱时不要关闭保护来求通过。原生启动用 Ctrl+C 停止；Compose 用 `docker compose down`，不要添加 `-v`。完整说明见 [启动、升级与恢复](DEPLOYMENT.md)。
+**Linux（Docker）：** 在源码目录运行 `docker compose -p veritygate up --build --wait`，打开同一个本机地址。以同一项目名执行 `docker compose -p veritygate down` 可停止并保留数据。所需环境和 Chromium 沙箱要求见 [容器部署指南](CONTAINER.md)。如需在 Linux 或 macOS 原生启动，则在解压目录运行 `bash ./start.sh`，用 Ctrl+C 停止。
 
-以下步骤适用于 VerityGate v1.1.0。如果使用原版 v1.0.0，请分别运行两个样例。
+以下步骤适用于验真关 v1.1.1 及 v1.1.0。如果使用原版 v1.0.0，请分别运行两个样例。
 
 1. 点击左侧「内置样例」打开「新建验收」，勾选「标准样例」和「缺陷样例」。保留默认「模拟模型」，点击「开始验收（2 项）」。关闭选择框后，再点「内置样例」即可重新打开。
 2. 左侧「最近运行」会出现两条独立记录。点击任一条查看进度和结果：标准样例预期 7 项全过，缺陷样例预期 1 项通过、6 项失败。以实际结果为准；模拟模式不调用模型，浏览器操作、断言与截图仍是真实的。

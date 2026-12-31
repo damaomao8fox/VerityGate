@@ -7,13 +7,20 @@
 
 ## 运行
 
-**Windows x64 安装包：** [下载 VerityGate v1.1.0](https://github.com/damaomao8fox/VerityGate/releases/tag/v1.1.0)。此版本发布于中文名启用之前，安装程序仍显示 VerityGate。
+**Windows x64：** 从 [验真关 v1.1.1 发布页](https://github.com/damaomao8fox/VerityGate/releases/tag/v1.1.1) 下载并运行 `VerityGate-1.1.1-Setup-x64.exe`。
+
+**Linux（Docker）：** 安装 Docker Engine 和 Compose 2.24 或更高版本。下载并解压同一发布页的源码 ZIP，在含有 `compose.yaml` 的目录运行：
+
+```sh
+docker compose -p veritygate up --build --wait
+```
+
+打开 [本机工作台](http://127.0.0.1:7860)。停用时运行 `docker compose -p veritygate down`，不要加 `-v`，以保留验收历史。升级已有部署请继续用原 Compose 项目名。[Linux 容器部署指南](docs/CONTAINER.md)也说明了发布页提供离线包时如何加载预构建镜像。
 
 从源码启动需要 Python 3.12、Node.js 22.12+ 和 npm，首次会下载依赖和 Playwright Chromium。使用 Compose 时，这些依赖由镜像提供。
 
 - **Windows：** 解压源码后双击 `Start-VerityGate.cmd`，然后打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)。终端保留，按 Ctrl+C 停止。
 - **Linux / macOS：** 在仓库根目录运行 `bash ./start.sh`，访问同一地址。Linux 若缺少 Chromium 系统依赖，参见 [Playwright 官方安装说明](https://playwright.dev/python/docs/intro)。
-- **Docker Compose（Linux 容器）：** `docker compose up --build --wait`；停止用 `docker compose down`（不加 `-v`）。宿主机端口只绑定本机。先确认运行环境满足 [Chromium 沙箱要求](docs/CONTAINER.md)。
 
 换版本前先做完整数据备份；把 `VERITYGATE_DATA_DIR` 放在源码目录之外可避免换目录后找不到历史。[启动、升级与恢复指南](docs/DEPLOYMENT.md)。
 

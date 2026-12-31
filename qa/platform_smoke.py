@@ -349,14 +349,25 @@ def capture_docker_sandbox_trace(launcher: Launcher) -> None:
         print(status, file=sys.stderr)
 
 
-def qualify(mode: str, base: Path, logs: Path, version: str, timeout: float, *, git_archive: bool) -> dict:
+def qualify(mode: str, base: Path, logs: Path, version: str, timeout: float, *, git_archive: bool,
+            docker_bundle: Path | None = None) -> dict:
     source = base / 'VerityGate 验收 Sample'
-    revision = stage_source(source, git_archive=git_archive)
+    if docker_bundle is None:
+        revision = stage_source(source, git_archive=git_archive)
+    else:
+        # This local-only QA option uses our release builder's trusted output,
+        # not arbitrary uploaded Compose files. Never copy an app .env / volume.
+        if mode != 'docker' or git_archive:
+            raise ValueError('use --docker-bundle only with --mode docker, without --from-git-archive')
+        (source / 'docker').mkdir(parents=True)
+        shutil.copyfile(docker_bundle / 'compose.yaml', source / 'compose.yaml')
+        shutil.copyfile(docker_bundle / 'docker/chromium-seccomp.json', source / 'docker/chromium-seccomp.json')
+        revision = None
     launcher = Launcher(mode, source, base, logs, timeout)
     client = Client(PORT, 5)
     try:
         start = monotonic()
-        launcher.start('initial-launch', rebuild=True)
+        launcher.start('initial-launch', rebuild=docker_bundle is None)
         launcher.ready(client, version)
         elapsed = round(monotonic() - start, 3)
         assets = deployed_frontend(client)
@@ -380,9 +391,10 @@ def qualify(mode: str, base: Path, logs: Path, version: str, timeout: float, *, 
         require(compare(client, repeat['id'], result['current']['id'], FORWARD) == result['imported_comparison'],
                 'historical run failed to reproduce cross-revision classifications after restart')
         return {'passed': True, 'mode': mode, 'platform': platform.platform(), 'app_version': version,
-                'source': 'git_archive_head' if git_archive else 'working_files', 'archived_commit': revision,
+                'source': 'loaded_release_image' if docker_bundle else ('git_archive_head' if git_archive else 'working_files'),
+                'archived_commit': revision,
                 'entrypoint': {'windows': 'Start-VerityGate.cmd', 'linux': 'bash start.sh',
-                               'docker': 'docker compose up --build --wait'}[mode],
+                               'docker': 'docker compose up --wait' if docker_bundle else 'docker compose up --build --wait'}[mode],
                 'staged_path_contains_spaces_and_cjk': True, 'workbench_assets_served': assets,
                 'ready_seconds': elapsed, 'model_calls': 'none; Live disabled and only Mock fixtures used',
                 'data_ownership': store_lock, 'container_uid': 10001 if mode == 'docker' else None,
@@ -410,6 +422,7 @@ def main() -> int:
     parser.add_argument('--log-dir', type=Path, help='Optional durable diagnostics directory (must be empty)')
     parser.add_argument('--expected-version', default=__version__)
     parser.add_argument('--startup-timeout', type=float, default=780)
+    parser.add_argument('--docker-bundle', type=Path, help='Qualify a trusted preloaded release bundle with its offline Compose file')
     parser.add_argument('--from-git-archive', action='store_true', help='Stage a ZIP of the exact committed HEAD (not working files)')
     options = parser.parse_args()
     if (options.mode == 'windows' and os.name != 'nt') or (options.mode in {'linux', 'docker'} and sys.platform != 'linux'):
@@ -425,7 +438,7 @@ def main() -> int:
         log_dir.mkdir()
         try:
             result = qualify(options.mode, base, log_dir, options.expected_version, options.startup_timeout,
-                             git_archive=options.from_git_archive)
+                             git_archive=options.from_git_archive, docker_bundle=options.docker_bundle)
         except (CheckFailure, OSError, ValueError, subprocess.SubprocessError) as exc:
             for log_file in sorted(log_dir.glob('*.log')):
                 detail = safe_log(log_file.read_text(encoding='utf-8', errors='replace')[-4500:])

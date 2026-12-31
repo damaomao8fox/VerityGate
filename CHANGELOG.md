@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
-- Introduce the official Chinese product name 验真关 (VerityGate) across UI, report titles, Windows packaging source, and documentation. English technical identifiers and installed data paths are unchanged. Existing release binaries remain unchanged.
+## 1.1.1
+- Adopt the Chinese name 验真关 (VerityGate) in the workbench, reports, and Windows x64 installer. Existing project identifiers, data paths, and v1.1.0 downloads are unchanged.
+- Document how to build this version with Docker Compose on Linux, restrict access to localhost, and reuse the data volume across restarts.
 
 ## 1.1.0
 - Reopen the built-in sample picker and run both samples with independent results.

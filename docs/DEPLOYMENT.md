@@ -2,19 +2,37 @@
 
 升级前停止服务并备份整个 VERITYGATE_DATA_DIR；v2 新增 upgrade.sqlite3、v2_projects/、v2-evidence/，原 runs.sqlite3、projects/ 和 evidence/ 不改。回退旧源码时不会显示 v2 记录；不要删除这些文件。完整恢复步骤见 [多文件工作区指南](upgrade/USER.md#本地数据与恢复)。容器如未包含 Node 和前端可信 TypeScript 解析器，源码索引会明确标记 JS/TS 解析覆盖缺失，不能声称完整支持。
 
-验真关（VerityGate）是本机单用户工作台。GitHub Release 提供源码和启动脚本，不会创建公网网站。它没有公网所需的登录、用户隔离和用量限制，不要将工作台直接对外开放。
+验真关（VerityGate）是本机单用户工作台。GitHub Release 提供版本化源码和 Windows x64 安装包，不会创建公网网站。它没有公网所需的登录、用户隔离和用量限制，不要将工作台直接对外开放。
 
 ## 启动和停止
 
 | 环境 | 启动 | 停止 |
 | --- | --- | --- |
-| Windows | 安装 Python 3.12 与 Node.js 22.12+（含 npm），解压后双击 `Start-VerityGate.cmd`。也可在 PowerShell 中运行 `.\Start-VerityGate.cmd` 查看启动输出。 | 保持启动终端运行。按 Ctrl+C，等进程完全退出。 |
+| Windows x64 安装包 | 在 [v1.1.1 发布页](https://github.com/damaomao8fox/VerityGate/releases/tag/v1.1.1) 下载并运行 `VerityGate-1.1.1-Setup-x64.exe`，然后打开桌面快捷方式。 | 关闭启动窗口。升级前先停止并备份数据，卸载旧程序时在清理数据提示中选择「否」。 |
+| Windows（源码） | 安装 Python 3.12 与 Node.js 22.12+（含 npm），解压后双击 `Start-VerityGate.cmd`。也可在 PowerShell 中运行 `.\Start-VerityGate.cmd` 查看启动输出。 | 保持启动终端运行。按 Ctrl+C，等进程完全退出。 |
 | Linux / macOS | 在源码目录运行 `bash ./start.sh`，使用 Python 3.12 与 Node.js 22.12+（含 npm）。Linux 若提示浏览器缺少系统库，见 [Playwright 系统依赖说明](https://playwright.dev/python/docs/browsers#install-system-dependencies)。 | 按 Ctrl+C，等进程完全退出。 |
-| Docker Compose | 使用 Linux 容器，运行 `docker compose up --build --wait`。前提和检查命令见 [容器说明](CONTAINER.md)。 | 用 `docker compose down`。**不要加 `-v`**，否则会删除用于保存数据的命名卷。 |
+| Linux Docker Compose | 在发布源码目录运行 `docker compose -p veritygate up --build --wait`；已有部署使用原项目名。前提和检查命令见 [容器说明](CONTAINER.md)。 | 用 `docker compose -p veritygate down`（项目名与启动时相同）。**不要加 `-v`**，否则会删除用于保存数据的命名卷。 |
 
 打开 [http://127.0.0.1:7860](http://127.0.0.1:7860)。第一次从源码启动时会安装依赖；Docker 第一次会构建镜像。开发依赖、浏览器和前端资源准备完成，不等于业务已经验收。先在默认 Mock 模式跑「健康样例」，确认运行结束、报告能打开并看到截图。支持入口与实际验证范围不同，请查对应版本的 QA 记录。
 
 从源码启动时，两种脚本均支持 `--setup-only`（准备环境后退出）、`--rebuild`（刷新 Python 和前端依赖/构建）、`--port 端口号`（只改本机端口）。也可用 `VERITYGATE_PORT` 设置端口，进程环境里的值优先于 `.env`。例如 Windows 下运行 `.\Start-VerityGate.cmd --port 7861` 后，需打开 `http://127.0.0.1:7861`。换端口不会解除数据目录锁。Python 不在默认路径时可将 `VERITYGATE_PYTHON` 设为 Python 3.12 的可执行文件绝对路径。Windows 自动化场景可设 `VERITYGATE_NO_PAUSE=1`，让失败时直接返回。
+
+## 从指定提交重建 Windows x64 安装包
+
+以下步骤面向需要重新打包的开发者。普通试用者直接下载安装包即可。安装包内含 Python 运行时及 Playwright 驱动，但不含浏览器；运行浏览器验收需系统已有受支持的 Microsoft Edge，或可用的 Chromium。使用 Windows x64、Git、Python 3.10+、Node.js 22.12+（含 npm）、NSIS 3 和 64 位 .NET Framework 4.x C# 编译器。把 `makensis.exe` 加入 PATH，或把下面的 `$nsis` 改为它的绝对路径。
+
+1. 用 Git 克隆公开仓库，并确保本地已有 `v1.1.1` 标签。不要直接使用没有 Git 历史的源码 ZIP：构建脚本会从指定提交执行 `git archive`；未提交的修改不会被打进安装包。
+2. 下载[官方 v1.1.0 x64 安装包](https://github.com/damaomao8fox/VerityGate/releases/download/v1.1.0/VerityGate-1.1.0-Setup-x64.exe)作为**只读运行时依赖**，无需运行旧安装程序。脚本校验它的 SHA-256（`5df1468ad25676050026baab967a6a4d64925b4bac7c931c90535b73322c8ec8`）及 Python 依赖锁；只复用已锁定的第三方运行时，应用后端来自指定提交，前端、启动器和安装程序重新构建。
+3. 从仓库根目录执行 PowerShell 命令；按实际路径设置 `$base`，`$out` 必须是仓库外**尚不存在**的目录：
+
+```powershell
+$base = Join-Path "$HOME\Downloads" "VerityGate-1.1.0-Setup-x64.exe"
+$nsis = (Get-Command makensis.exe -ErrorAction Stop).Source
+$out = Join-Path (Split-Path -Parent $PWD.Path) "VerityGate-1.1.1-build"
+py -3 .\packaging\windows\build_release.py --ref v1.1.1 --runtime-installer "$base" --makensis "$nsis" --output "$out"
+```
+
+首次构建会运行 `npm ci`；已有完整 npm 缓存时可加 `--npm-offline`。产物包括 `VerityGate-1.1.1-Setup-x64.exe` 和 `windows-build.json`（源码提交、产物 SHA-256 及大小）。不应把整个构建目录当作发布包上传。
 
 ## 让升级后的新目录继续看到历史
 

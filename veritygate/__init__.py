@@ -2,4 +2,4 @@
 
 DISPLAY_NAME = "验真关（VerityGate）"
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
